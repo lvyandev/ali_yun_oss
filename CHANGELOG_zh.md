@@ -2,6 +2,11 @@
 
 [English](CHANGELOG.md) | [中文](CHANGELOG_zh.md)
 
+## 1.4.1
+
+### 🐛 修复
+- 修复 Dart 3.13 严格类型推断下 `multipart_upload_impl.dart` 中跨 `await` 丢失流控制器非空类型提升的问题。
+
 ## 1.4.0
 
 ### ✨ 增强

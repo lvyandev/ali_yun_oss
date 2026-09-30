@@ -747,9 +747,11 @@ mixin MultipartUploadImpl on IOSSService {
 
         controller = StreamController<List<int>>(
           onListen: () async {
+            // 监听发生在 controller 赋值后；固定引用，避免跨 await 丢失类型提升。
+            final StreamController<List<int>> streamController = controller!;
             int totalBytesRead = 0;
             try {
-              while (totalBytesRead < length && !controller!.isClosed) {
+              while (totalBytesRead < length && !streamController.isClosed) {
                 final int remainingBytes = length - totalBytesRead;
                 final int bytesToRead = math.min(bufferSize, remainingBytes);
                 final int bytesRead =
@@ -761,13 +763,13 @@ mixin MultipartUploadImpl on IOSSService {
 
                 final Uint8List chunk =
                     Uint8List.fromList(buffer.sublist(0, bytesRead));
-                controller.add(chunk);
+                streamController.add(chunk);
                 totalBytesRead += bytesRead;
               }
 
               // 验证是否读取了足够的数据
               if (totalBytesRead != length) {
-                controller?.addError(
+                streamController.addError(
                   OSSException(
                     type: OSSErrorType.fileSystem,
                     message: '无法读取足够的数据：预期 $length 字节,实际读取 $totalBytesRead 字节',
@@ -775,9 +777,9 @@ mixin MultipartUploadImpl on IOSSService {
                 );
               }
             } catch (e, s) {
-              controller?.addError(e, s);
+              streamController.addError(e, s);
             } finally {
-              await controller?.close();
+              await streamController.close();
             }
           },
           onCancel: () {

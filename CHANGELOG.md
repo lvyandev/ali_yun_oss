@@ -2,6 +2,11 @@
 
 [English](CHANGELOG.md) | [中文](CHANGELOG_zh.md)
 
+## 1.4.1
+
+### 🐛 Fixes
+- Fix potential nullability type promotion loss across `await` boundary in `multipart_upload_impl.dart` under Dart 3.13 strict type inference.
+
 ## 1.4.0
 
 ### ✨ Enhancements
