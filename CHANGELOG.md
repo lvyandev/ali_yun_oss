@@ -2,6 +2,15 @@
 
 [English](CHANGELOG.md) | [中文](CHANGELOG_zh.md)
 
+## 1.4.3 - 2026-10-08
+
+- Exclude generated `build/` output from Pub archives, including the test cache inadvertently included in 1.4.2. Runtime code is unchanged.
+
+## 1.4.2 - 2026-10-07
+
+- Await upload and interceptor requests before handling their outcome, so asynchronous errors and cancellation propagate with request state cleaned up.
+- Add upload failure, cancellation, and state cleanup regressions.
+
 ## 1.4.1
 
 ### 🐛 Fixes
