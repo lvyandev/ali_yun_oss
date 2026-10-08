@@ -136,7 +136,7 @@ mixin PutObjectImpl on IOSSService {
           headers: headers,
         );
 
-        return client.requestHandler.sendRequest(
+        return await client.requestHandler.sendRequest(
           uri: uri,
           method: 'PUT',
           options: requestOptions,
@@ -145,11 +145,19 @@ mixin PutObjectImpl on IOSSService {
           onReceiveProgress: params?.onReceiveProgress,
           onSendProgress: params?.onSendProgress,
         );
-      } catch (e) {
-        throw OSSException(
-          type: OSSErrorType.unknown,
-          message: '上传失败: $e',
-          originalError: e,
+      } catch (e, stackTrace) {
+        if (e is OSSException ||
+            (e is DioException && CancelToken.isCancel(e))) {
+          rethrow;
+        }
+        Error.throwWithStackTrace(
+          OSSException(
+            type:
+                e is DioException ? OSSErrorType.network : OSSErrorType.unknown,
+            message: '上传失败: $e',
+            originalError: e,
+          ),
+          stackTrace,
         );
       }
     });
@@ -254,7 +262,7 @@ mixin PutObjectImpl on IOSSService {
           headers: headers,
         );
 
-        return client.requestHandler.sendRequest(
+        return await client.requestHandler.sendRequest(
           uri: uri,
           method: 'PUT',
           options: requestOptions,
@@ -263,11 +271,19 @@ mixin PutObjectImpl on IOSSService {
           onReceiveProgress: params?.onReceiveProgress,
           onSendProgress: params?.onSendProgress,
         );
-      } catch (e) {
-        throw OSSException(
-          type: OSSErrorType.unknown,
-          message: '上传失败: $e',
-          originalError: e,
+      } catch (e, stackTrace) {
+        if (e is OSSException ||
+            (e is DioException && CancelToken.isCancel(e))) {
+          rethrow;
+        }
+        Error.throwWithStackTrace(
+          OSSException(
+            type:
+                e is DioException ? OSSErrorType.network : OSSErrorType.unknown,
+            message: '上传失败: $e',
+            originalError: e,
+          ),
+          stackTrace,
         );
       }
     });
