@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:dart_aliyun_oss/src/utils/oss_log_interceptor.dart';
 import 'package:dio/dio.dart';
 
 import 'error_type.dart';
@@ -246,7 +247,10 @@ class OSSException implements Exception {
     }
     sb.write(': $message');
     if (requestOptions != null) {
-      sb.write('\n  Request: ${requestOptions?.method} ${requestOptions?.uri}');
+      final Uri? safeUri = requestOptions?.uri != null
+          ? OSSLogInterceptor.sanitizeUri(requestOptions!.uri)
+          : null;
+      sb.write('\n  Request: ${requestOptions?.method} $safeUri');
     }
     if (originalError != null) {
       sb.write('\n  Original Error: ${originalError.runtimeType}');

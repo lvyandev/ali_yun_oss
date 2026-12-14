@@ -269,6 +269,9 @@ class OSSClient
         const OSSLogInterceptor(requestBody: true, responseBody: true),
       );
     }
+    if (config.interceptors != null && config.interceptors!.isNotEmpty) {
+      dio.interceptors.addAll(config.interceptors!);
+    }
 
     final OSSClient client = OSSClient._(
       config: config,

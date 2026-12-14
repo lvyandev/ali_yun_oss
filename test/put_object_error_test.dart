@@ -39,22 +39,31 @@ void main() {
         if (cancel) {
           await expectLater(
             request,
-            throwsA(isA<DioException>().having(
+            throwsA(
+              isA<DioException>().having(
                 (DioException error) => error.type,
                 'type',
-                DioExceptionType.cancel)),
+                DioExceptionType.cancel,
+              ),
+            ),
           );
         } else {
           await expectLater(
             request,
-            throwsA(isA<OSSException>()
-                .having((OSSException error) => error.type, 'type',
-                    OSSErrorType.network)
-                .having(
+            throwsA(
+              isA<OSSException>()
+                  .having(
+                    (OSSException error) => error.type,
+                    'type',
+                    OSSErrorType.network,
+                  )
+                  .having(
                     (OSSException error) =>
                         identical(error.originalError, adapter.error),
                     'originalError preserved',
-                    isTrue)),
+                    isTrue,
+                  ),
+            ),
           );
         }
         expect(adapter.calls, 1);
@@ -70,8 +79,11 @@ class _FailureAdapter implements HttpClientAdapter {
   int calls = 0;
 
   @override
-  Future<ResponseBody> fetch(RequestOptions options,
-      Stream<Uint8List>? requestStream, Future<void>? cancelFuture) async {
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
     calls++;
     await requestStream?.drain<void>();
     await Future<void>.delayed(Duration.zero);

@@ -301,7 +301,10 @@ mixin MultipartUploadImpl on IOSSService {
             await client.abortMultipartUpload(
               ossObjectKey,
               uploadId,
-              params: params?.copyWith(),
+              // 使用全新的未取消 CancelToken，避免原取消态导致中止清理立即失败
+              params: (params ?? const OSSRequestParams()).copyWith(
+                cancelToken: CancelToken(),
+              ),
             );
             log('成功中止分片上传: $uploadId');
           } catch (abortError) {
@@ -443,6 +446,7 @@ mixin MultipartUploadImpl on IOSSService {
         bool hasErrorOccurred = false;
         Object? firstError;
         StackTrace? firstStackTrace;
+        final Lock checkpointLock = Lock();
         final Semaphore semaphore = Semaphore(maxConcurrency);
         final List<Future<void>> partTasks = <Future<void>>[];
 
@@ -478,16 +482,18 @@ mixin MultipartUploadImpl on IOSSService {
                 onPartProgress: onPartProgress,
                 isErrorGlobally: hasErrorOccurred,
                 onSuccess: (PartInfo partInfo) async {
-                  uploadedPartsByNumber[partNumber] = partInfo;
-                  uploadedSize += readLength;
-                  effectiveParams.onSendProgress?.call(
-                    uploadedSize,
-                    totalFileSize,
-                  );
-                  currentCheckpoint = currentCheckpoint!.copyWith(
-                    uploadedParts: _sortParts(uploadedPartsByNumber.values),
-                  );
-                  await _notifyCheckpoint(onCheckpoint, currentCheckpoint!);
+                  await checkpointLock.synchronized(() async {
+                    uploadedPartsByNumber[partNumber] = partInfo;
+                    uploadedSize += readLength;
+                    effectiveParams.onSendProgress?.call(
+                      uploadedSize,
+                      totalFileSize,
+                    );
+                    currentCheckpoint = currentCheckpoint!.copyWith(
+                      uploadedParts: _sortParts(uploadedPartsByNumber.values),
+                    );
+                    await _notifyCheckpoint(onCheckpoint, currentCheckpoint!);
+                  });
                 },
                 onError: (dynamic error, StackTrace stackTrace) {
                   hasErrorOccurred = true;
@@ -554,7 +560,7 @@ mixin MultipartUploadImpl on IOSSService {
             await client.abortMultipartUpload(
               ossObjectKey,
               uploadId,
-              params: effectiveParams,
+              params: effectiveParams.copyWith(cancelToken: CancelToken()),
             );
           } catch (abortError) {
             log('断点续传失败后清理 uploadId 失败: $abortError');
@@ -751,13 +757,17 @@ mixin MultipartUploadImpl on IOSSService {
             final StreamController<List<int>> streamController = controller!;
             int totalBytesRead = 0;
             try {
-              while (totalBytesRead < length && !streamController.isClosed) {
+              while (totalBytesRead < length &&
+                  !streamController.isClosed &&
+                  !effectiveToken.isCancelled) {
                 final int remainingBytes = length - totalBytesRead;
                 final int bytesToRead = math.min(bufferSize, remainingBytes);
                 final int bytesRead =
                     await raf.readInto(buffer, 0, bytesToRead);
 
-                if (bytesRead <= 0) {
+                if (bytesRead <= 0 ||
+                    streamController.isClosed ||
+                    effectiveToken.isCancelled) {
                   break;
                 }
 
@@ -768,7 +778,9 @@ mixin MultipartUploadImpl on IOSSService {
               }
 
               // 验证是否读取了足够的数据
-              if (totalBytesRead != length) {
+              if (totalBytesRead != length &&
+                  !streamController.isClosed &&
+                  !effectiveToken.isCancelled) {
                 streamController.addError(
                   OSSException(
                     type: OSSErrorType.fileSystem,
@@ -777,9 +789,13 @@ mixin MultipartUploadImpl on IOSSService {
                 );
               }
             } catch (e, s) {
-              streamController.addError(e, s);
+              if (!streamController.isClosed) {
+                streamController.addError(e, s);
+              }
             } finally {
-              await streamController.close();
+              if (!streamController.isClosed) {
+                await streamController.close();
+              }
             }
           },
           onCancel: () {

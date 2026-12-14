@@ -318,12 +318,15 @@ class OSSConfig {
 
   @override
   String toString() {
+    String maskPrefix(String value) =>
+        value.substring(0, min(3, value.length));
+
     final String securityTokenStr = securityToken != null
-        ? 'securityToken: ${securityToken!.substring(0, min(3, securityToken!.length))}***, '
+        ? 'securityToken: ${maskPrefix(securityToken!)}***, '
         : '';
 
-    return 'OSSConfig(accessKeyId: ${accessKeyId.substring(0, 3)}***, '
-        'accessKeySecret: ${accessKeySecret.substring(0, 3)}***, '
+    return 'OSSConfig(accessKeyId: ${maskPrefix(accessKeyId)}***, '
+        'accessKeySecret: ${maskPrefix(accessKeySecret)}***, '
         'bucketName: $bucketName, '
         'endpoint: $endpoint, '
         'region: $region, '

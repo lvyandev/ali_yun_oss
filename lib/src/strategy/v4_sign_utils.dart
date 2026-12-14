@@ -102,9 +102,13 @@ class AliOssV4SignUtils {
   }) {
     // 创建headers的副本, 避免修改原始map
     final Map<String, dynamic> headersToSign = <String, dynamic>{...headers};
-    // 把_defaultSignHeaders添加到headersToSign中
+    // 将默认参与签名但尚未存在的头补全为空；若存在大小写异构键（如 Content-Type）则沿用其值，避免覆盖失效
+    final Map<String, dynamic> lowerLookup = <String, dynamic>{
+      for (final MapEntry<String, dynamic> entry in headers.entries)
+        entry.key.toLowerCase(): entry.value,
+    };
     for (final String key in _defaultSignHeaders) {
-      headersToSign[key] = headers[key];
+      headersToSign[key] = lowerLookup[key];
     }
 
     // 1. 处理时间相关参数

@@ -2,6 +2,14 @@
 
 [English](CHANGELOG.md) | [中文](CHANGELOG_zh.md)
 
+## 1.4.4 - 2026-12-14
+
+- Mount `config.interceptors` onto the SDK `Dio` instance during `OSSClient` initialization.
+- Redact sensitive presigned query parameters (`Signature`, `x-oss-security-token`, `OSSAccessKeyId`, `x-oss-credential`, etc.) and `x-oss-security-token` headers in `OSSLogInterceptor` and `OSSException.toString()`, and guard `OSSConfig.toString()` against short keys (`< 3` chars).
+- Fix `OSSRequestManager.getToken()` reusing already-cancelled tokens, use fresh uncancelled `CancelToken` instances when aborting failed multipart/resumable uploads, guard `StreamController` state on cancellation, and serialize checkpoint updates with `Lock`.
+- Include `versionId` in V1 subresource canonicalization and look up default V4 signed headers case-insensitively without losing header values; fix `InitiateMultipartUploadImpl` safe `DioException` type check.
+- Add `test/ali_yun_oss_fixes_regression_test.dart` regression suite.
+
 ## 1.4.3 - 2026-10-08
 
 - Exclude generated `build/` output from Pub archives, including the test cache inadvertently included in 1.4.2. Runtime code is unchanged.

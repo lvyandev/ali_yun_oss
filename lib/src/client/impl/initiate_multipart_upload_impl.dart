@@ -131,7 +131,7 @@ mixin InitiateMultipartUploadImpl on IOSSService {
             type: OSSErrorType.initiateMultipartFailed,
             message: '初始化分片上传失败: ${e.toString()}',
             originalError: e,
-            requestOptions: (e as DioException?)?.requestOptions,
+            requestOptions: e is DioException ? e.requestOptions : null,
           );
         }
       },

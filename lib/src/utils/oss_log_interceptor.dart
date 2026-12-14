@@ -29,10 +29,51 @@ class OSSLogInterceptor extends Interceptor {
     this.responseBody = false,
     this.error = true,
     this.logPrint = print,
-    this.sensitiveHeaders = const <String>['Authorization', 'Proxy-Authorization'],
+    this.sensitiveHeaders = const <String>[
+      'Authorization',
+      'Proxy-Authorization',
+      'x-oss-security-token',
+    ],
     this.maxLogLength = 4000,
     this.groupPrint = true,
   });
+
+  static const Set<String> _sensitiveQueryKeys = <String>{
+    'x-oss-security-token',
+    'security-token',
+    'signature',
+    'x-oss-signature',
+    'ossaccesskeyid',
+    'x-oss-credential',
+  };
+
+  /// 对带预签名或 STS 凭据参数的 URI 做脱敏处理，防止签名/令牌落入日志。
+  static Uri sanitizeUri(Uri uri) {
+    if (uri.queryParametersAll.isEmpty) {
+      return uri;
+    }
+    bool changed = false;
+    final Map<String, List<String>> redacted = <String, List<String>>{};
+    uri.queryParametersAll.forEach((String key, List<String> values) {
+      if (_sensitiveQueryKeys.contains(key.toLowerCase())) {
+        changed = true;
+        redacted[key] = const <String>['***MASKED***'];
+      } else {
+        redacted[key] = values;
+      }
+    });
+    if (!changed) {
+      return uri;
+    }
+    return uri.replace(
+      queryParameters: redacted.map(
+        (String k, List<String> v) => MapEntry<String, dynamic>(
+          k,
+          v.length == 1 ? v.first : v,
+        ),
+      ),
+    );
+  }
 
   /// 是否打印请求信息
   final bool request;
@@ -75,7 +116,7 @@ class OSSLogInterceptor extends Interceptor {
     if (groupPrint) {
       final StringBuffer buf = StringBuffer();
       buf.writeln('*** OSS Request ***');
-      buf.writeln(_kvLine('uri', options.uri));
+      buf.writeln(_kvLine('uri', sanitizeUri(options.uri)));
 
       if (request) {
         buf.writeln(_kvLine('method', options.method));
@@ -98,7 +139,7 @@ class OSSLogInterceptor extends Interceptor {
     } else {
       // 兼容旧行为：逐行打印
       logPrint('*** OSS Request ***');
-      _printKV('uri', options.uri);
+      _printKV('uri', sanitizeUri(options.uri));
       if (request) {
         _printKV('method', options.method);
         _printKV('responseType', options.responseType.toString());
@@ -129,11 +170,11 @@ class OSSLogInterceptor extends Interceptor {
     if (groupPrint) {
       final StringBuffer buf = StringBuffer();
       buf.writeln('*** OSS Response ***');
-      buf.writeln(_kvLine('uri', response.requestOptions.uri));
+      buf.writeln(_kvLine('uri', sanitizeUri(response.requestOptions.uri)));
       if (responseHeader) {
         buf.writeln(_kvLine('statusCode', response.statusCode));
         if (response.isRedirect == true) {
-          buf.writeln(_kvLine('redirect', response.realUri));
+          buf.writeln(_kvLine('redirect', sanitizeUri(response.realUri)));
         }
         buf.writeln('headers:');
         response.headers.forEach((String key, List<String> v) {
@@ -164,16 +205,16 @@ class OSSLogInterceptor extends Interceptor {
       if (groupPrint) {
         final StringBuffer buf = StringBuffer();
         buf.writeln('*** OSS Error ***');
-        buf.writeln(_kvLine('uri', err.requestOptions.uri));
+        buf.writeln(_kvLine('uri', sanitizeUri(err.requestOptions.uri)));
         buf.writeln(err.toString());
         final Response<dynamic>? resp = err.response;
         if (resp != null) {
           buf.writeln('--- Response Snapshot ---');
-          buf.writeln(_kvLine('uri', resp.requestOptions.uri));
+          buf.writeln(_kvLine('uri', sanitizeUri(resp.requestOptions.uri)));
           if (responseHeader) {
             buf.writeln(_kvLine('statusCode', resp.statusCode));
             if (resp.isRedirect == true) {
-              buf.writeln(_kvLine('redirect', resp.realUri));
+              buf.writeln(_kvLine('redirect', sanitizeUri(resp.realUri)));
             }
             buf.writeln('headers:');
             resp.headers.forEach((String key, List<String> v) {
@@ -188,7 +229,7 @@ class OSSLogInterceptor extends Interceptor {
         logPrint(buf.toString());
       } else {
         logPrint('*** OSS Error ***:');
-        logPrint('uri: ${err.requestOptions.uri}');
+        logPrint('uri: ${sanitizeUri(err.requestOptions.uri)}');
         logPrint('$err');
         if (err.response != null) {
           _printResponse(err.response!);
@@ -203,11 +244,11 @@ class OSSLogInterceptor extends Interceptor {
   ///
   /// [response] Dio 响应对象
   void _printResponse(Response<dynamic> response) {
-    _printKV('uri', response.requestOptions.uri);
+    _printKV('uri', sanitizeUri(response.requestOptions.uri));
     if (responseHeader) {
       _printKV('statusCode', response.statusCode);
       if (response.isRedirect == true) {
-        _printKV('redirect', response.realUri);
+        _printKV('redirect', sanitizeUri(response.realUri));
       }
 
       logPrint('headers:');

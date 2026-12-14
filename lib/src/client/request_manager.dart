@@ -45,8 +45,14 @@ class OSSRequestManager {
     // 如果没有提供键,生成一个唯一的请求ID
     final String requestKey = key ?? _generateRequestId();
 
-    // 如果该键已存在令牌,返回现有的；否则创建新的
-    return _tokens.putIfAbsent(requestKey, () => CancelToken());
+    // 仅复用未取消的活跃令牌，避免同 key 新请求继承已失效状态
+    final CancelToken? existing = _tokens[requestKey];
+    if (existing != null && !existing.isCancelled) {
+      return existing;
+    }
+    final CancelToken fresh = CancelToken();
+    _tokens[requestKey] = fresh;
+    return fresh;
   }
 
   /// 取消指定请求

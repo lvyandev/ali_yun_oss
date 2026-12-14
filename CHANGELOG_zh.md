@@ -2,6 +2,14 @@
 
 [English](CHANGELOG.md) | [中文](CHANGELOG_zh.md)
 
+## 1.4.4 - 2026-12-14
+
+- 在 `OSSClient` 初始化时实际挂载 `config.interceptors` 自定义拦截器列表。
+- 为 `OSSLogInterceptor` 与 `OSSException.toString()` 新增预签名 Query 参数（`Signature`、`x-oss-security-token`、`OSSAccessKeyId`、`x-oss-credential` 等）及 `x-oss-security-token` 请求头脱敏；修复 `OSSConfig.toString()` 短密钥掩码越界。
+- 修复 `OSSRequestManager.getToken()` 误复用已取消令牌、分片失败清理复用已取消 `CancelToken`、流关闭/取消竞态，以及断点续传 `checkpoint` 并发写入加 `Lock` 保护。
+- 修复 `AliOssV1SignUtils` 补充 `versionId` 子资源签名、`AliOssV4SignUtils` 大小写不敏感提取默认签名头与 `InitiateMultipartUploadImpl` 的安全类型转换。
+- 新增 `test/ali_yun_oss_fixes_regression_test.dart` 回归测试。
+
 ## 1.4.3 - 2026-10-08
 
 - 排除 Pub 包中的 `build/` 构建产物，修正 1.4.2 意外携带测试缓存的问题，运行时代码不变。

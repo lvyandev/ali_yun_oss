@@ -58,6 +58,7 @@ class AliOssV1SignUtils {
     'security-token',
     'uploadId',
     'uploads',
+    'versionId',
     'x-oss-process',
   };
 
