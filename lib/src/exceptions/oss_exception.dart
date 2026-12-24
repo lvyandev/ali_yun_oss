@@ -1,6 +1,6 @@
-import 'dart:io';
-
+import 'package:dart_aliyun_oss/src/platform/io_shim.dart';
 import 'package:dart_aliyun_oss/src/utils/oss_log_interceptor.dart';
+import 'package:dart_aliyun_oss/src/utils/xml_utils.dart';
 import 'package:dio/dio.dart';
 
 import 'error_type.dart';
@@ -98,13 +98,9 @@ class OSSException implements Exception {
     // 尝试从响应中提取 OSS 错误码
     String? ossErrorCode;
     if (error.response?.data is String) {
-      final String data = error.response!.data as String;
-      if (data.contains('<Error>') && data.contains('<Code>')) {
-        final RegExpMatch? match = RegExp(
-          r'<Code>(.*?)</Code>',
-        ).firstMatch(data);
-        ossErrorCode = match?.group(1);
-      }
+      ossErrorCode = OSSXmlUtils.extractErrorCode(
+        error.response!.data as String,
+      );
     }
 
     // 确定错误类型
@@ -169,7 +165,7 @@ class OSSException implements Exception {
 
     // 根据异常类型确定错误类型
     OSSErrorType errorType = type;
-    if (error is FileSystemException) {
+    if (isFileSystemException(error)) {
       errorType = OSSErrorType.fileSystem;
     } else if (error is FormatException) {
       errorType = OSSErrorType.invalidResponse;

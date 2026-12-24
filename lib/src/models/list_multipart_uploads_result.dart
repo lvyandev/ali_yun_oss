@@ -1,5 +1,8 @@
 import 'dart:developer';
 
+import 'package:dart_aliyun_oss/src/utils/xml_utils.dart';
+import 'package:xml/xml.dart';
+
 import 'upload_info.dart';
 
 /// 阿里云OSS列出分片上传请求的结果模型
@@ -128,50 +131,35 @@ class ListMultipartUploadsResult {
   /// </ListMultipartUploadsResult>
   /// ```
   factory ListMultipartUploadsResult.fromXmlString(String xmlString) {
-    // Helper function to extract single value
-    String? extractValue(String tagName) {
-      // Use non-greedy match and handle self-closing tags or empty content
-      final RegExpMatch? match = RegExp(
-        '<$tagName>(.*?)</$tagName>|<$tagName/>',
-      ).firstMatch(xmlString);
-      // If group 1 exists, return it, otherwise it's an empty/self-closing tag
-      return match?.group(1);
-    }
+    final XmlElement root = OSSXmlUtils.parseDocument(xmlString).rootElement;
 
-    // Helper function to extract multiple values under a parent tag
-    List<String> extractMultipleValues(String parentTag, String childTag) {
-      final List<String> values = <String>[];
-      // Find the parent block first (non-greedy match)
-      final RegExpMatch? parentMatch = RegExp(
-        '<$parentTag>(.*?)</$parentTag>',
-        dotAll: true,
-      ).firstMatch(xmlString);
-      if (parentMatch != null) {
-        final String parentContent = parentMatch.group(1)!;
-        // Find all child tags within the parent block
-        final Iterable<RegExpMatch> childMatches = RegExp(
-          '<$childTag>(.*?)</$childTag>',
-        ).allMatches(parentContent);
-        for (final RegExpMatch match in childMatches) {
-          if (match.group(1) != null) {
-            values.add(match.group(1)!);
-          }
-        }
-      }
-      return values;
-    }
-
-    // --- Extraction order remains the same ---
-    final String? bucket = extractValue('Bucket');
-    final String? keyMarker = extractValue('KeyMarker');
-    final String? uploadIdMarker = extractValue('UploadIdMarker');
-    final String? nextKeyMarker = extractValue('NextKeyMarker');
-    final String? nextUploadIdMarker = extractValue('NextUploadIdMarker');
-    final String? delimiter = extractValue('Delimiter');
-    final String? prefix = extractValue('Prefix');
-    final String? maxUploadsStr = extractValue('MaxUploads');
-    final String? isTruncatedStr = extractValue('IsTruncated');
-    final String? encodingType = extractValue('EncodingType');
+    final String? bucket = OSSXmlUtils.readChildText(root, 'Bucket');
+    final String? keyMarker =
+        OSSXmlUtils.readChildText(root, 'KeyMarker', treatEmptyAsNull: true);
+    final String? uploadIdMarker = OSSXmlUtils.readChildText(
+      root,
+      'UploadIdMarker',
+      treatEmptyAsNull: true,
+    );
+    final String? nextKeyMarker = OSSXmlUtils.readChildText(
+      root,
+      'NextKeyMarker',
+      treatEmptyAsNull: true,
+    );
+    final String? nextUploadIdMarker = OSSXmlUtils.readChildText(
+      root,
+      'NextUploadIdMarker',
+      treatEmptyAsNull: true,
+    );
+    final String? delimiter =
+        OSSXmlUtils.readChildText(root, 'Delimiter', treatEmptyAsNull: true);
+    final String? prefix =
+        OSSXmlUtils.readChildText(root, 'Prefix', treatEmptyAsNull: true);
+    final String? maxUploadsStr = OSSXmlUtils.readChildText(root, 'MaxUploads');
+    final String? isTruncatedStr =
+        OSSXmlUtils.readChildText(root, 'IsTruncated');
+    final String? encodingType =
+        OSSXmlUtils.readChildText(root, 'EncodingType', treatEmptyAsNull: true);
 
     if (bucket == null || maxUploadsStr == null || isTruncatedStr == null) {
       throw const FormatException(
@@ -184,19 +172,13 @@ class ListMultipartUploadsResult {
       throw FormatException('Invalid MaxUploads format: $maxUploadsStr');
     }
 
-    // Handle boolean parsing carefully
     final bool isTruncated = isTruncatedStr.toLowerCase() == 'true';
 
-    // Extract Upload blocks
     final List<UploadInfo> uploads = <UploadInfo>[];
-    final Iterable<RegExpMatch> uploadMatches = RegExp(
-      r'<Upload>(.*?)<\/Upload>',
-      dotAll: true,
-    ).allMatches(xmlString);
-    for (final RegExpMatch match in uploadMatches) {
-      final String uploadFragment = match.group(1)!;
+    for (final XmlElement uploadElement
+        in OSSXmlUtils.findChildElements(root, 'Upload')) {
       try {
-        uploads.add(UploadInfo.fromXmlFragment(uploadFragment));
+        uploads.add(UploadInfo.fromXml(uploadElement));
       } catch (e, stackTrace) {
         log(
           'Error parsing Upload fragment: $e',
@@ -207,26 +189,32 @@ class ListMultipartUploadsResult {
       }
     }
 
-    // Extract CommonPrefixes blocks
-    final List<String> commonPrefixes = extractMultipleValues(
-      'CommonPrefixes',
-      'Prefix',
-    );
+    // 兼容多个 <CommonPrefixes><Prefix>...</Prefix></CommonPrefixes> 块
+    // 以及单个 <CommonPrefixes> 内含多个 <Prefix> 的响应结构。
+    final List<String> commonPrefixes = <String>[];
+    for (final XmlElement commonPrefixElement
+        in OSSXmlUtils.findChildElements(root, 'CommonPrefixes')) {
+      for (final XmlElement prefixElement
+          in OSSXmlUtils.findChildElements(commonPrefixElement, 'Prefix')) {
+        if (prefixElement.innerText.isNotEmpty) {
+          commonPrefixes.add(prefixElement.innerText);
+        }
+      }
+    }
 
-    // --- Return statement arguments reordered to match constructor ---
     return ListMultipartUploadsResult(
       bucket: bucket,
-      commonPrefixes: commonPrefixes, // Reordered
+      commonPrefixes: commonPrefixes,
       delimiter: delimiter,
-      encodingType: encodingType, // Reordered
-      isTruncated: isTruncated, // Reordered
+      encodingType: encodingType,
+      isTruncated: isTruncated,
       keyMarker: keyMarker,
-      maxUploads: maxUploads, // Reordered
+      maxUploads: maxUploads,
       nextKeyMarker: nextKeyMarker,
       nextUploadIdMarker: nextUploadIdMarker,
-      prefix: prefix, // Reordered
-      uploadIdMarker: uploadIdMarker, // Reordered
-      uploads: uploads, // Reordered
+      prefix: prefix,
+      uploadIdMarker: uploadIdMarker,
+      uploads: uploads,
     );
   }
 

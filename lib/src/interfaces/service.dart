@@ -1,7 +1,7 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:dart_aliyun_oss/src/models/models.dart';
+import 'package:dart_aliyun_oss/src/platform/io_shim.dart';
 import 'package:dio/dio.dart';
 
 // 定义回调类型 (如果尚未定义)

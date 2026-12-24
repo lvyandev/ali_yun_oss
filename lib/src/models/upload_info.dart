@@ -1,3 +1,6 @@
+import 'package:dart_aliyun_oss/src/utils/xml_utils.dart';
+import 'package:xml/xml.dart';
+
 /// 阿里云OSS分片上传事件信息
 ///
 /// 该类表示阿里云OSS中正在进行的分片上传事件的信息。
@@ -21,33 +24,16 @@ class UploadInfo {
     required this.initiated,
   });
 
-  /// 从XML片段字符串解析分片上传信息
-  ///
-  /// 将阿里云OSS返回的XML格式分片上传信息解析为 [UploadInfo] 对象。
-  /// 使用正则表达式提取各个元素的值。
-  ///
-  /// 参数：
-  /// - [xmlFragment] 要解析的XML片段,形如 `<Key>...</Key><UploadId>...</UploadId><Initiated>...</Initiated>`
-  ///
-  /// 返回一个新的 [UploadInfo] 实例
-  ///
-  /// 异常：
-  /// - 如果 XML 片段格式无效或缺少必需的元素,则抛出 [FormatException]
-  /// - 如果初始化时间格式无效,则抛出 [FormatException]
-  factory UploadInfo.fromXmlFragment(String xmlFragment) {
-    final String? key = RegExp(
-      r'<Key>(.*?)<\/Key>',
-    ).firstMatch(xmlFragment)?.group(1);
-    final String? uploadId = RegExp(
-      r'<UploadId>(.*?)<\/UploadId>',
-    ).firstMatch(xmlFragment)?.group(1);
-    final String? initiatedStr = RegExp(
-      r'<Initiated>(.*?)<\/Initiated>',
-    ).firstMatch(xmlFragment)?.group(1);
+  /// 从 [XmlElement] 解析分片上传信息。
+  factory UploadInfo.fromXml(XmlElement element) {
+    final String? key = OSSXmlUtils.readChildText(element, 'Key');
+    final String? uploadId = OSSXmlUtils.readChildText(element, 'UploadId');
+    final String? initiatedStr =
+        OSSXmlUtils.readChildText(element, 'Initiated');
 
     if (key == null || uploadId == null || initiatedStr == null) {
       throw FormatException(
-        'Invalid XML fragment for UploadInfo: $xmlFragment',
+        'Invalid XML fragment for UploadInfo: ${element.toXmlString()}',
       );
     }
 
@@ -59,6 +45,25 @@ class UploadInfo {
     }
 
     return UploadInfo(key: key, uploadId: uploadId, initiated: initiated);
+  }
+
+  /// 从XML片段字符串解析分片上传信息
+  ///
+  /// 将阿里云OSS返回的XML格式分片上传信息解析为 [UploadInfo] 对象。
+  /// 使用 `package:xml` 解析，支持 XML 实体解码与多行格式。
+  ///
+  /// 参数：
+  /// - [xmlFragment] 要解析的XML片段,可以是 `<Upload>...</Upload>` 或其内部子节点片段
+  ///
+  /// 返回一个新的 [UploadInfo] 实例
+  ///
+  /// 异常：
+  /// - 如果 XML 片段格式无效或缺少必需的元素,则抛出 [FormatException]
+  /// - 如果初始化时间格式无效,则抛出 [FormatException]
+  factory UploadInfo.fromXmlFragment(String xmlFragment) {
+    final XmlElement element =
+        OSSXmlUtils.parseFragmentElement(xmlFragment, 'Upload');
+    return UploadInfo.fromXml(element);
   }
   /// 目标文件的对象名称
   ///

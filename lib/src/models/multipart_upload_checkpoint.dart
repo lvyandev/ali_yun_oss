@@ -1,4 +1,4 @@
-import 'dart:io';
+import 'package:dart_aliyun_oss/src/platform/io_shim.dart';
 
 import 'part_info.dart';
 

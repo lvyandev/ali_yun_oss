@@ -1,5 +1,8 @@
 import 'dart:developer';
 
+import 'package:dart_aliyun_oss/src/utils/xml_utils.dart';
+import 'package:xml/xml.dart';
+
 import 'part_info.dart';
 
 /// 阿里云OSS列出分片请求的结果模型
@@ -98,23 +101,26 @@ class ListPartsResult {
   /// - 如果 XML 格式无效或缺少必需的元素,则抛出 [FormatException]
   /// - 如果 maxParts 字段不是有效的整数,则抛出 [FormatException]
   factory ListPartsResult.fromXmlString(String xmlString) {
-    String? extractValue(String tagName) {
-      final RegExpMatch? match = RegExp(
-        '<$tagName>(.*?)</$tagName>|<$tagName/>',
-      ).firstMatch(xmlString);
-      return match?.group(1);
-    }
+    final XmlElement root = OSSXmlUtils.parseDocument(xmlString).rootElement;
 
-    final String? bucket = extractValue('Bucket');
-    final String? key = extractValue('Key');
-    final String? uploadId = extractValue('UploadId');
-    final String? partNumberMarkerStr = extractValue('PartNumberMarker');
-    final String? nextPartNumberMarkerStr = extractValue(
-      'NextPartNumberMarker',
+    final String? bucket = OSSXmlUtils.readChildText(root, 'Bucket');
+    final String? key = OSSXmlUtils.readChildText(root, 'Key');
+    final String? uploadId = OSSXmlUtils.readChildText(root, 'UploadId');
+    final String? partNumberMarkerStr = OSSXmlUtils.readChildText(
+      root,
+      'PartNumberMarker',
+      treatEmptyAsNull: true,
     );
-    final String? maxPartsStr = extractValue('MaxParts');
-    final String? isTruncatedStr = extractValue('IsTruncated');
-    final String? encodingType = extractValue('EncodingType');
+    final String? nextPartNumberMarkerStr = OSSXmlUtils.readChildText(
+      root,
+      'NextPartNumberMarker',
+      treatEmptyAsNull: true,
+    );
+    final String? maxPartsStr = OSSXmlUtils.readChildText(root, 'MaxParts');
+    final String? isTruncatedStr =
+        OSSXmlUtils.readChildText(root, 'IsTruncated');
+    final String? encodingType =
+        OSSXmlUtils.readChildText(root, 'EncodingType', treatEmptyAsNull: true);
 
     if (bucket == null ||
         key == null ||
@@ -132,22 +138,22 @@ class ListPartsResult {
     final bool isTruncated = isTruncatedStr.toLowerCase() == 'true';
     final int? partNumberMarker =
         partNumberMarkerStr != null ? int.tryParse(partNumberMarkerStr) : null;
-    final int? nextPartNumberMarker =
-        nextPartNumberMarkerStr != null
-            ? int.tryParse(nextPartNumberMarkerStr)
-            : null;
+    final int? nextPartNumberMarker = nextPartNumberMarkerStr != null
+        ? int.tryParse(nextPartNumberMarkerStr)
+        : null;
 
-    // 解析Part列表
     final List<PartInfo> parts = <PartInfo>[];
-    final Iterable<RegExpMatch> partMatches = RegExp(
-      r'<Part>(.*?)</Part>',
-      dotAll: true,
-    ).allMatches(xmlString);
-    for (final RegExpMatch match in partMatches) {
+    for (final XmlElement partElement
+        in OSSXmlUtils.findChildElements(root, 'Part')) {
       try {
-        parts.add(PartInfo.fromXmlFragment(match.group(1)!));
+        parts.add(PartInfo.fromXml(partElement));
       } catch (e, stackTrace) {
-        log('Error parsing Part fragment: $e', name: 'ListPartsResult', stackTrace: stackTrace, level: 1000,);
+        log(
+          'Error parsing Part fragment: $e',
+          name: 'ListPartsResult',
+          stackTrace: stackTrace,
+          level: 1000,
+        );
       }
     }
 

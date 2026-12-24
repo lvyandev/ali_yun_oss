@@ -1,16 +1,17 @@
 library;
 
 import 'dart:convert';
-import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:dart_aliyun_oss/src/exceptions/exceptions.dart';
+import 'package:dart_aliyun_oss/src/platform/io_shim.dart';
 import 'package:dio/dio.dart';
 
 export 'date_formatter.dart';
 export 'lock.dart';
 export 'oss_log_interceptor.dart';
 export 'semaphore.dart';
+export 'xml_utils.dart';
 
 /// 阿里云OSS工具类
 ///
@@ -236,7 +237,7 @@ class OSSUtils {
       }
       // 其他 Dio 错误视为网络问题
       return OSSErrorType.network;
-    } else if (error is FileSystemException) {
+    } else if (isFileSystemException(error)) {
       return OSSErrorType.fileSystem;
     }
     // ... 其他错误类型映射 ...

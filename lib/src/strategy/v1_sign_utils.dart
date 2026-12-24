@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:dart_aliyun_oss/src/utils/utils.dart';
@@ -116,7 +115,7 @@ class AliOssV1SignUtils {
   }) {
     // 1. 处理时间参数
     final DateTime now = dateTime ?? DateTime.now().toUtc();
-    final String date = HttpDate.format(now);
+    final String date = DateFormatter.formatHttpDate(now);
 
     // 处理安全令牌
     final Map<String, dynamic> headers = <String, dynamic>{
@@ -244,7 +243,7 @@ class AliOssV1SignUtils {
 
     // 处理时间参数
     final DateTime now = dateTime ?? DateTime.now().toUtc();
-    final String date = HttpDate.format(now);
+    final String date = DateFormatter.formatHttpDate(now);
 
     // 添加安全令牌到OSS头部（如果有）
     if (securityToken != null) {

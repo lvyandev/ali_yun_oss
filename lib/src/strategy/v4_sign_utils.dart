@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:convert/convert.dart';
 import 'package:crypto/crypto.dart';
@@ -258,7 +257,7 @@ class AliOssV4SignUtils {
     // 根据是否启用CNAME选择不同的Host头构造方式
     result['Host'] = cname ? endpoint : '$bucket.$endpoint';
     result['x-oss-content-sha256'] = 'UNSIGNED-PAYLOAD';
-    result['Date'] = HttpDate.format(now);
+    result['Date'] = DateFormatter.formatHttpDate(now);
 
     // 3. 添加安全令牌头（如果有）
     if (securityToken != null) {

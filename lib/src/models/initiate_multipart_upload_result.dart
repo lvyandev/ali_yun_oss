@@ -1,3 +1,6 @@
+import 'package:dart_aliyun_oss/src/utils/xml_utils.dart';
+import 'package:xml/xml.dart';
+
 /// 初始化分片上传结果模型
 ///
 /// 该类表示调用 InitiateMultipartUpload 操作成功后阿里云OSS返回的结果。
@@ -24,7 +27,7 @@ class InitiateMultipartUploadResult {
   /// 从XML字符串解析初始化分片上传结果
   ///
   /// 将阿里云OSS返回的XML格式响应解析为 [InitiateMultipartUploadResult] 对象。
-  /// 使用正则表达式提取各个元素的值。
+  /// 使用 `package:xml` 解析，支持 XML 实体解码与命名空间。
   ///
   /// 参数：
   /// - [xmlString] 要解析的XML字符串,通常是 InitiateMultipartUpload 操作的响应体
@@ -34,26 +37,21 @@ class InitiateMultipartUploadResult {
   /// 异常：
   /// - 如果 XML 格式无效或缺少必需的元素,则抛出 [FormatException]
   factory InitiateMultipartUploadResult.fromXmlString(String xmlString) {
-    final RegExpMatch? bucketMatch = RegExp(
-      r'<Bucket>(.*?)<\/Bucket>',
-    ).firstMatch(xmlString);
-    final RegExpMatch? keyMatch = RegExp(
-      r'<Key>(.*?)<\/Key>',
-    ).firstMatch(xmlString);
-    final RegExpMatch? uploadIdMatch = RegExp(
-      r'<UploadId>(.*?)<\/UploadId>',
-    ).firstMatch(xmlString);
+    final XmlElement root = OSSXmlUtils.parseDocument(xmlString).rootElement;
+    final String? bucket = OSSXmlUtils.readChildText(root, 'Bucket');
+    final String? key = OSSXmlUtils.readChildText(root, 'Key');
+    final String? uploadId = OSSXmlUtils.readChildText(root, 'UploadId');
 
-    if (bucketMatch == null || keyMatch == null || uploadIdMatch == null) {
+    if (bucket == null || key == null || uploadId == null) {
       throw const FormatException(
         'Invalid XML format for InitiateMultipartUploadResult',
       );
     }
 
     return InitiateMultipartUploadResult(
-      bucket: bucketMatch.group(1)!,
-      key: keyMatch.group(1)!,
-      uploadId: uploadIdMatch.group(1)!,
+      bucket: bucket,
+      key: key,
+      uploadId: uploadId,
     );
   }
   /// 存储空间名称

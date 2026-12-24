@@ -1,3 +1,6 @@
+import 'package:dart_aliyun_oss/src/utils/xml_utils.dart';
+import 'package:xml/xml.dart';
+
 /// 阿里云OSS分片信息模型
 ///
 /// 该类表示阿里云OSS分片上传中的单个分片的信息。
@@ -26,48 +29,52 @@ class PartInfo {
     required this.size,
   });
 
+  /// 从 [XmlElement] 解析分片信息。
+  factory PartInfo.fromXml(XmlElement element) {
+    final String? eTag = OSSXmlUtils.readChildText(element, 'ETag');
+    final String? lastModified =
+        OSSXmlUtils.readChildText(element, 'LastModified');
+    final String? partNumberStr =
+        OSSXmlUtils.readChildText(element, 'PartNumber');
+    final String? sizeStr = OSSXmlUtils.readChildText(element, 'Size');
+
+    if (eTag == null ||
+        lastModified == null ||
+        partNumberStr == null ||
+        sizeStr == null) {
+      throw const FormatException('Invalid Part XML fragment');
+    }
+
+    final int? partNumber = int.tryParse(partNumberStr);
+    final int? size = int.tryParse(sizeStr);
+    if (partNumber == null || size == null) {
+      throw const FormatException('Invalid Part XML fragment');
+    }
+
+    return PartInfo(
+      eTag: eTag,
+      lastModified: lastModified,
+      partNumber: partNumber,
+      size: size,
+    );
+  }
+
   /// 从XML片段解析分片信息
   ///
   /// 将阿里云OSS返回的XML格式分片信息解析为 [PartInfo] 对象。
-  /// 使用正则表达式提取各个元素的值。
+  /// 使用 `package:xml` 解析，支持 XML 实体解码与多行格式。
   ///
   /// 参数：
-  /// - [xmlFragment] 要解析的XML片段,通常是 `<Part>...</Part>` 元素的内容
+  /// - [xmlFragment] 要解析的XML片段,可以是 `<Part>...</Part>` 或其内部子节点片段
   ///
   /// 返回一个新的 [PartInfo] 实例
   ///
   /// 异常：
   /// - 如果 XML 片段格式无效或缺少必需的元素,则抛出 [FormatException]
   factory PartInfo.fromXmlFragment(String xmlFragment) {
-    // 按字母顺序查找 XML 元素
-    final RegExpMatch? eTagMatch = RegExp(
-      r'<ETag>(.*?)</ETag>',
-    ).firstMatch(xmlFragment);
-    final RegExpMatch? lastModifiedMatch = RegExp(
-      r'<LastModified>(.*?)</LastModified>',
-    ).firstMatch(xmlFragment);
-    final RegExpMatch? partNumberMatch = RegExp(
-      r'<PartNumber>(.*?)</PartNumber>',
-    ).firstMatch(xmlFragment);
-    final RegExpMatch? sizeMatch = RegExp(
-      r'<Size>(.*?)</Size>',
-    ).firstMatch(xmlFragment);
-
-    // 按字母顺序检查匹配结果
-    if (eTagMatch == null ||
-        lastModifiedMatch == null ||
-        partNumberMatch == null ||
-        sizeMatch == null) {
-      throw const FormatException('Invalid Part XML fragment');
-    }
-
-    // 按字母顺序构造 PartInfo 对象
-    return PartInfo(
-      eTag: eTagMatch.group(1)!,
-      lastModified: lastModifiedMatch.group(1)!,
-      partNumber: int.parse(partNumberMatch.group(1)!),
-      size: int.parse(sizeMatch.group(1)!),
-    );
+    final XmlElement element =
+        OSSXmlUtils.parseFragmentElement(xmlFragment, 'Part');
+    return PartInfo.fromXml(element);
   }
 
   /// 创建一个用于完成分片上传的简化 PartInfo 实例
@@ -123,14 +130,17 @@ class PartInfo {
   ///
   /// 返回格式化的 XML 字符串片段
   String toXmlFragment() {
-    // 按字母顺序排列 XML 元素
-    return '''
-  <Part>
-    <ETag>$eTag</ETag>
-    <LastModified>$lastModified</LastModified>
-    <PartNumber>$partNumber</PartNumber>
-    <Size>$size</Size>
-  </Part>'''.trim();
+    final XmlBuilder builder = XmlBuilder();
+    builder.element(
+      'Part',
+      nest: () {
+        builder.element('ETag', nest: eTag);
+        builder.element('LastModified', nest: lastModified);
+        builder.element('PartNumber', nest: partNumber.toString());
+        builder.element('Size', nest: size.toString());
+      },
+    );
+    return builder.buildDocument().rootElement.toXmlString(pretty: true);
   }
 
   /// 返回实例的字符串表示

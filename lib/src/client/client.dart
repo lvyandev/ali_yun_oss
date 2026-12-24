@@ -1,6 +1,5 @@
 import 'dart:convert';
 import 'dart:developer';
-import 'dart:io';
 
 import 'package:dart_aliyun_oss/src/client/impl/delete_object_impl.dart';
 import 'package:dart_aliyun_oss/src/config/config.dart';
@@ -514,7 +513,7 @@ class OSSClient
     // 准备参数
     final String bucket = bucketName ?? params?.bucketName ?? config.bucketName;
     final DateTime now = dateTime ?? params?.dateTime ?? DateTime.now().toUtc();
-    final String date = HttpDate.format(now);
+    final String date = DateFormatter.formatHttpDate(now);
 
     // 合并查询参数。这里必须复制调用方传入的 Map，避免在添加 params.queryParameters
     // 时污染外部复用的 OSSRequestParams 或直接传入的 queryParameters。

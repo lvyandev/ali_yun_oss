@@ -1,3 +1,6 @@
+import 'package:dart_aliyun_oss/src/utils/xml_utils.dart';
+import 'package:xml/xml.dart';
+
 /// 完成分片上传操作的响应结果模型
 ///
 /// 该类表示调用 CompleteMultipartUpload 操作成功后阿里云OSS返回的结果。
@@ -28,7 +31,7 @@ class CompleteMultipartUploadResult {
   /// 从 XML 字符串解析结果
   ///
   /// 将阿里云OSS返回的XML格式响应解析为 [CompleteMultipartUploadResult] 对象。
-  /// 使用正则表达式提取各个元素的值。
+  /// 使用 `package:xml` 解析，支持 XML 实体解码与命名空间。
   ///
   /// 参数：
   /// - [xmlString] 要解析的XML字符串
@@ -36,19 +39,12 @@ class CompleteMultipartUploadResult {
   /// 返回一个新的 [CompleteMultipartUploadResult] 实例
   ///
   /// 异常：
-  /// - 如果缺少必需的元素,则抛出 [FormatException]
+  /// - 如果 XML 无效或缺少必需的元素,则抛出 [FormatException]
   factory CompleteMultipartUploadResult.fromXmlString(String xmlString) {
-    // 辅助函数,使用 RegExp 安全地提取标签内容
-    String? findElementText(String tagName, String xml) {
-      final RegExpMatch? match = RegExp(
-        '<$tagName>(.*?)</$tagName>',
-      ).firstMatch(xml);
-      return match?.group(1);
-    }
+    final XmlElement root = OSSXmlUtils.parseDocument(xmlString).rootElement;
 
-    // 强制提取,如果找不到则抛出异常
-    String findElementTextRequired(String tagName, String xml) {
-      final String? text = findElementText(tagName, xml);
+    String findElementTextRequired(String tagName) {
+      final String? text = OSSXmlUtils.readChildText(root, tagName);
       if (text == null) {
         throw FormatException(
           "Missing required element '$tagName' in CompleteMultipartUploadResult XML",
@@ -59,11 +55,15 @@ class CompleteMultipartUploadResult {
 
     return CompleteMultipartUploadResult(
       // EncodingType 是可选的
-      encodingType: findElementText('EncodingType', xmlString),
-      location: findElementTextRequired('Location', xmlString),
-      bucket: findElementTextRequired('Bucket', xmlString),
-      key: findElementTextRequired('Key', xmlString),
-      eTag: findElementTextRequired('ETag', xmlString),
+      encodingType: OSSXmlUtils.readChildText(
+        root,
+        'EncodingType',
+        treatEmptyAsNull: true,
+      ),
+      location: findElementTextRequired('Location'),
+      bucket: findElementTextRequired('Bucket'),
+      key: findElementTextRequired('Key'),
+      eTag: findElementTextRequired('ETag'),
     );
   }
   /// 编码类型
