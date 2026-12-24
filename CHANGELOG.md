@@ -2,6 +2,13 @@
 
 [English](CHANGELOG.md) | [中文](CHANGELOG_zh.md)
 
+## 1.5.0 - 2026-12-24
+
+- **Web/WASM cross-platform support**: Isolate `dart:io` behind conditional exports (`io_shim_io.dart` default / `if (dart.library.js_interop) io_shim_stub.dart`) and replace `HttpDate.format` with pure Dart `DateFormatter.formatHttpDate`.
+- **Robust XML parsing**: Migrate XML response parsing from regular expressions to `package:xml` (`xml_utils.dart`), supporting namespaces/entities and fixing multi `<CommonPrefixes>` parsing in `ListMultipartUploadsResult`.
+- **Streaming upload & Dio isolation**: Fix empty `params` dropping cancel tokens and progress callbacks; refactor `_uploadPartStreaming` to an `async*` streaming generator with `try/finally` cleanup; derive an isolated `Dio` instance when an external client is supplied and clear matching `_defaultInstance` on `dispose()`.
+- Add `test/wave1_fixes_regression_test.dart` and `test/wave2_web_and_xml_test.dart`.
+
 ## 1.4.4 - 2026-12-14
 
 - Mount `config.interceptors` onto the SDK `Dio` instance during `OSSClient` initialization.

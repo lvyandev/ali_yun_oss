@@ -2,6 +2,13 @@
 
 [English](CHANGELOG.md) | [中文](CHANGELOG_zh.md)
 
+## 1.5.0 - 2026-12-24
+
+- **Web/WASM 跨平台支持**：通过条件导出（`io_shim_io.dart` 默认 / `if (dart.library.js_interop) io_shim_stub.dart`）隔离 `dart:io`，新增纯 Dart `DateFormatter.formatHttpDate` 替代 `HttpDate.format`。
+- **XML 解析全面重构**：使用 `package:xml`（`xml_utils.dart`）替换全部 7 处正则解析，支持 XML 实体与命名空间并修复 `ListMultipartUploadsResult` 多 `<CommonPrefixes>` 漏解析问题。
+- **流式分片与 Dio 隔离修复**：修复空 `params` 丢失取消令牌与进度回调；`_uploadPartStreaming` 改为 `async*` 流式生成器并确保 `try/finally` 关闭句柄；外部传入 `Dio` 时派生独立实例避免污染宿主拦截器，`dispose()` 仅清理匹配自身的 `_defaultInstance`。
+- 新增 `test/wave1_fixes_regression_test.dart` 与 `test/wave2_web_and_xml_test.dart`。
+
 ## 1.4.4 - 2026-12-14
 
 - 在 `OSSClient` 初始化时实际挂载 `config.interceptors` 自定义拦截器列表。
