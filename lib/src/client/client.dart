@@ -255,14 +255,22 @@ class OSSClient
 
     final OSSRequestManager requestManager = OSSRequestManager();
     final bool ownsDio = config.dio == null;
-    final Dio dio = config.dio ??
-        Dio(
-          BaseOptions(
-            connectTimeout: connectTimeout,
-            receiveTimeout: receiveTimeout,
-            sendTimeout: sendTimeout,
-          ),
-        );
+    final Dio dio;
+    if (config.dio == null) {
+      dio = Dio(
+        BaseOptions(
+          connectTimeout: connectTimeout,
+          receiveTimeout: receiveTimeout,
+          sendTimeout: sendTimeout,
+        ),
+      );
+    } else {
+      // 派生独立 Dio 实例复用宿主配置与连接适配器，避免向调用方共享 Dio.interceptors 注入副作用。
+      final Dio externalDio = config.dio!;
+      dio = Dio(externalDio.options.copyWith())
+        ..httpClientAdapter = externalDio.httpClientAdapter
+        ..interceptors.addAll(externalDio.interceptors);
+    }
 
     if (config.enableLogInterceptor) {
       dio.interceptors.add(
@@ -356,6 +364,9 @@ class OSSClient
     cancelAll();
     if (_ownsDio || force) {
       requestHandler.close(force: force);
+    }
+    if (identical(_defaultInstance, this)) {
+      _defaultInstance = null;
     }
   }
 

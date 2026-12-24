@@ -100,7 +100,9 @@ mixin MultipartUploadImpl on IOSSService {
     return client.requestHandler.executeRequest(requestKey, cancelToken, (
       CancelToken effectiveToken,
     ) async {
-      params = params?.copyWith(cancelToken: effectiveToken);
+      params = (params ?? const OSSRequestParams()).copyWith(
+        cancelToken: effectiveToken,
+      );
 
       String? uploadId;
       List<PartInfo?> uploadedPartsInfo = <PartInfo?>[];
@@ -217,13 +219,11 @@ mixin MultipartUploadImpl on IOSSService {
                 isErrorGlobally: hasErrorOccurred,
                 onSuccess: (PartInfo partInfo) {
                   uploadedPartsInfo[i] = partInfo;
-                  progressLock.synchronized(() {
-                    if (!hasErrorOccurred) {
-                      totalUploadedSize += readLength;
-                      params?.onSendProgress
-                          ?.call(totalUploadedSize, totalFileSize);
-                    }
-                  });
+                  if (!hasErrorOccurred) {
+                    totalUploadedSize += readLength;
+                    params?.onSendProgress
+                        ?.call(totalUploadedSize, totalFileSize);
+                  }
                 },
                 onError: (dynamic e, StackTrace s) {
                   log(
@@ -232,11 +232,7 @@ mixin MultipartUploadImpl on IOSSService {
                     stackTrace: s,
                     level: 1000,
                   );
-                  progressLock.synchronized(() {
-                    if (!hasErrorOccurred) {
-                      hasErrorOccurred = true;
-                    }
-                  });
+                  hasErrorOccurred = true;
                 },
               );
             } catch (e, s) {
@@ -743,109 +739,73 @@ mixin MultipartUploadImpl on IOSSService {
         return;
       }
 
-      final RandomAccessFile raf = await file.open();
-      StreamController<List<int>>? controller;
-
-      try {
-        await raf.setPosition(offset);
-        final int bufferSize = math.min(length, 64 * 1024); // 64KB 缓冲区
-        final Uint8List buffer = Uint8List(bufferSize);
-
-        controller = StreamController<List<int>>(
-          onListen: () async {
-            // 监听发生在 controller 赋值后；固定引用，避免跨 await 丢失类型提升。
-            final StreamController<List<int>> streamController = controller!;
-            int totalBytesRead = 0;
-            try {
-              while (totalBytesRead < length &&
-                  !streamController.isClosed &&
-                  !effectiveToken.isCancelled) {
-                final int remainingBytes = length - totalBytesRead;
-                final int bytesToRead = math.min(bufferSize, remainingBytes);
-                final int bytesRead =
-                    await raf.readInto(buffer, 0, bytesToRead);
-
-                if (bytesRead <= 0 ||
-                    streamController.isClosed ||
-                    effectiveToken.isCancelled) {
-                  break;
-                }
-
-                final Uint8List chunk =
-                    Uint8List.fromList(buffer.sublist(0, bytesRead));
-                streamController.add(chunk);
-                totalBytesRead += bytesRead;
-              }
-
-              // 验证是否读取了足够的数据
-              if (totalBytesRead != length &&
-                  !streamController.isClosed &&
-                  !effectiveToken.isCancelled) {
-                streamController.addError(
-                  OSSException(
-                    type: OSSErrorType.fileSystem,
-                    message: '无法读取足够的数据：预期 $length 字节,实际读取 $totalBytesRead 字节',
-                  ),
-                );
-              }
-            } catch (e, s) {
-              if (!streamController.isClosed) {
-                streamController.addError(e, s);
-              }
-            } finally {
-              if (!streamController.isClosed) {
-                await streamController.close();
-              }
+      final int bufferSize = math.min(length, 64 * 1024); // 64KB 缓冲区
+      Stream<List<int>> partStream() async* {
+        final RandomAccessFile raf = await file.open();
+        try {
+          await raf.setPosition(offset);
+          final Uint8List buffer = Uint8List(bufferSize);
+          int totalBytesRead = 0;
+          while (totalBytesRead < length && !effectiveToken.isCancelled) {
+            final int remainingBytes = length - totalBytesRead;
+            final int bytesToRead = math.min(bufferSize, remainingBytes);
+            final int bytesRead = await raf.readInto(buffer, 0, bytesToRead);
+            if (bytesRead <= 0 || effectiveToken.isCancelled) {
+              break;
             }
-          },
-          onCancel: () {
-            controller?.close();
-          },
-        );
-
-        // 上传分片
-        // 创建一个新的 params，包含 cancelToken 和 onSendProgress
-        final OSSRequestParams? uploadParams = params?.copyWith(
-          cancelToken: effectiveToken,
-          onSendProgress: (int count, int total) {
-            onPartProgress?.call(partNumber, count, length);
-          },
-        );
-
-        final Response<dynamic> uploadResponse = await client.uploadPartStream(
-          ossObjectKey,
-          controller.stream,
-          length,
-          partNumber,
-          uploadId,
-          params: uploadParams,
-        );
-
-        // 处理响应
-        final String? eTag = uploadResponse.headers.value('ETag');
-        if (eTag == null || eTag.isEmpty) {
-          throw OSSException(
-            type: OSSErrorType.uploadPartFailed,
-            message: '分片 $partNumber 上传响应中缺少或 ETag 为空。',
-            response: uploadResponse,
-            requestOptions: uploadResponse.requestOptions,
-          );
+            yield buffer.sublist(0, bytesRead);
+            totalBytesRead += bytesRead;
+          }
+          if (totalBytesRead != length && !effectiveToken.isCancelled) {
+            throw OSSException(
+              type: OSSErrorType.fileSystem,
+              message: '无法读取足够的数据：预期 $length 字节,实际读取 $totalBytesRead 字节',
+            );
+          }
+        } finally {
+          await raf.close();
         }
-
-        // 创建 PartInfo
-        final PartInfo partInfo = PartInfo(
-          partNumber: partNumber,
-          eTag: eTag.replaceAll('"', ''),
-          size: length,
-          lastModified: DateTime.now().toUtc().toIso8601String(),
-        );
-
-        // 报告成功
-        await onSuccess(partInfo);
-      } finally {
-        await controller?.close();
-        await raf.close();
       }
+
+      // 上传分片：即使调用方未传 params 也注入 cancelToken 与分片进度回调。
+      final OSSRequestParams uploadParams =
+          (params ?? const OSSRequestParams()).copyWith(
+        cancelToken: effectiveToken,
+        onSendProgress: (int count, int total) {
+          onPartProgress?.call(partNumber, count, length);
+        },
+      );
+
+      final Response<dynamic> uploadResponse = await client.uploadPartStream(
+        ossObjectKey,
+        partStream(),
+        length,
+        partNumber,
+        uploadId,
+        params: uploadParams,
+      );
+
+      // 处理响应
+      final String? eTag = uploadResponse.headers.value('ETag');
+      if (eTag == null || eTag.isEmpty) {
+        throw OSSException(
+          type: OSSErrorType.uploadPartFailed,
+          message: '分片 $partNumber 上传响应中缺少或 ETag 为空。',
+          response: uploadResponse,
+          requestOptions: uploadResponse.requestOptions,
+        );
+      }
+
+      // 创建 PartInfo
+      final PartInfo partInfo = PartInfo(
+        partNumber: partNumber,
+        eTag: eTag.replaceAll('"', ''),
+        size: length,
+        lastModified: DateTime.now().toUtc().toIso8601String(),
+      );
+
+      // 报告成功
+      await onSuccess(partInfo);
     } catch (e, s) {
       if (e is DioException && e.type == DioExceptionType.cancel) {
         log('分片 $partNumber 上传被取消。', level: 800);
