@@ -1,16 +1,25 @@
+/// 当前是否运行在 Web / Wasm 浏览器环境。
+const bool isWeb = true;
+
 /// Web / WASM 平台的本地文件类型占位桩。
 ///
 /// 保持 [IOSSService] 在全平台上的 API 签名一致；在非 IO 平台调用
 /// 依赖本地文件系统的方法时会抛出明确的 [UnsupportedError]，提示改用
-/// `putObjectFromBytes` / `putObjectFromString` / `uploadPart` 等内存接口。
+/// `putObjectFromBytes` / `putObjectFromString` / `multipartUploadFromBytes` 等内存接口。
 abstract class File {
   String get path;
 
   bool existsSync();
 
+  Future<bool> exists();
+
   int lengthSync();
 
+  Future<int> length();
+
   FileStat statSync();
+
+  Future<FileStat> stat();
 
   Stream<List<int>> openRead([int? start, int? end]);
 

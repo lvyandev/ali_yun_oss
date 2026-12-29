@@ -4,6 +4,7 @@ import 'package:dart_aliyun_oss/src/client/client.dart';
 import 'package:dart_aliyun_oss/src/exceptions/exceptions.dart';
 import 'package:dart_aliyun_oss/src/interfaces/service.dart';
 import 'package:dart_aliyun_oss/src/models/models.dart';
+import 'package:dart_aliyun_oss/src/utils/cancel_token_link.dart';
 import 'package:dart_aliyun_oss/src/utils/utils.dart';
 import 'package:dio/dio.dart';
 
@@ -344,6 +345,7 @@ mixin GetObjectImpl on IOSSService {
   }) {
     late final StreamController<List<int>> controller;
     StreamSubscription<List<int>>? subscription;
+    CancelTokenLink? cancelLink;
     bool finalized = false;
 
     void finalize() {
@@ -351,6 +353,8 @@ mixin GetObjectImpl on IOSSService {
         return;
       }
       finalized = true;
+      cancelLink?.dispose();
+      cancelLink = null;
       onFinalize();
     }
 
@@ -428,11 +432,7 @@ mixin GetObjectImpl on IOSSService {
       },
     );
 
-    unawaited(
-      cancelToken.whenCancel.then((DioException cancelError) {
-        handleCancel(cancelError);
-      }),
-    );
+    cancelLink = CancelTokenLink.listen(cancelToken, handleCancel);
 
     return controller.stream;
   }

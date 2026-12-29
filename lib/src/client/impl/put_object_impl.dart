@@ -92,7 +92,8 @@ mixin PutObjectImpl on IOSSService {
     ) async {
       try {
         // 检查文件是否存在
-        if (!file.existsSync()) {
+        // ignore: avoid_slow_async_io
+        if (!await file.exists()) {
           throw OSSException(
             type: OSSErrorType.invalidArgument,
             message: '文件不存在: ${file.path}',
@@ -100,7 +101,7 @@ mixin PutObjectImpl on IOSSService {
         }
 
         // 检查文件大小
-        final int fileLength = file.lengthSync();
+        final int fileLength = await file.length();
         if (fileLength > 100 * 1024 * 1024) {
           // 100MB
           log('警告: 文件大小超过100MB,建议使用分片上传', level: 800);

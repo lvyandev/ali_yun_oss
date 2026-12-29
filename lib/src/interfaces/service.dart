@@ -16,6 +16,9 @@ typedef MultipartUploadCheckpointCallback = FutureOr<void> Function(
   OSSMultipartUploadCheckpoint checkpoint,
 );
 
+/// 长上传过程中遇到 `SecurityTokenExpired` 时用于刷新 STS 临时凭证的回调。
+typedef OSSCredentialsRefreshCallback = FutureOr<void> Function();
+
 mixin IOSSService {
   // -------------------- 基础操作 Section --------------------
 
@@ -311,6 +314,9 @@ mixin IOSSService {
     String ossObjectKey, {
     int maxConcurrency = 5,
     int? numberOfParts,
+    int partRetryCount = 2,
+    Duration retryBaseDelay = const Duration(milliseconds: 200),
+    OSSCredentialsRefreshCallback? onCredentialsExpired,
     PartProgressCallback? onPartProgress, // 分片进度
     CancelToken? cancelToken,
     OSSRequestParams? params,
@@ -331,6 +337,9 @@ mixin IOSSService {
     OSSMultipartUploadCheckpoint? checkpoint,
     int? partSize,
     int maxConcurrency = 5,
+    int partRetryCount = 2,
+    Duration retryBaseDelay = const Duration(milliseconds: 200),
+    OSSCredentialsRefreshCallback? onCredentialsExpired,
     PartProgressCallback? onPartProgress,
     MultipartUploadCheckpointCallback? onCheckpoint,
     bool abortOnError = false,

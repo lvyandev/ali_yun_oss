@@ -98,16 +98,92 @@ class OSSConfig {
   ///
   /// 返回一个新的 [OSSConfig] 实例
   factory OSSConfig.fromJson(Map<String, dynamic> json) {
+    String requireNonEmptyString(String key) {
+      if (!json.containsKey(key) || json[key] == null) {
+        throw ArgumentError.value(
+          json[key],
+          key,
+          'OSSConfig.fromJson 缺少必填字段: $key',
+        );
+      }
+      final dynamic value = json[key];
+      if (value is! String || value.trim().isEmpty) {
+        throw ArgumentError.value(
+          value,
+          key,
+          'OSSConfig.fromJson 字段 $key 必须为非空字符串',
+        );
+      }
+      return value;
+    }
+
+    String? optionalString(String key) {
+      final dynamic value = json[key];
+      if (value == null) {
+        return null;
+      }
+      if (value is! String) {
+        throw ArgumentError.value(
+          value,
+          key,
+          'OSSConfig.fromJson 字段 $key 必须为字符串或 null',
+        );
+      }
+      return value;
+    }
+
+    bool optionalBool(String key, {required bool defaultValue}) {
+      final dynamic value = json[key];
+      if (value == null) {
+        return defaultValue;
+      }
+      if (value is! bool) {
+        throw ArgumentError.value(
+          value,
+          key,
+          'OSSConfig.fromJson 字段 $key 必须为布尔值',
+        );
+      }
+      return value;
+    }
+
+    int optionalPositiveInt(String key, {required int defaultValue}) {
+      final dynamic value = json[key];
+      if (value == null) {
+        return defaultValue;
+      }
+      if (value is! int || value < 1) {
+        throw ArgumentError.value(
+          value,
+          key,
+          'OSSConfig.fromJson 字段 $key 必须为大于等于 1 的整数',
+        );
+      }
+      return value;
+    }
+
+    final String endpoint = requireNonEmptyString('endpoint');
+    if (normalizeEndpoint(endpoint).isEmpty) {
+      throw ArgumentError.value(
+        endpoint,
+        'endpoint',
+        'OSSConfig.fromJson 字段 endpoint 规范化后不能为空',
+      );
+    }
+
     return OSSConfig.static(
-      accessKeyId: json['accessKeyId'] as String,
-      accessKeySecret: json['accessKeySecret'] as String,
-      bucketName: json['bucketName'] as String,
-      endpoint: json['endpoint'] as String,
-      region: json['region'] as String,
-      securityToken: json['securityToken'] as String?,
-      cname: json['cname'] as bool? ?? false,
-      enableLogInterceptor: json['enableLogInterceptor'] as bool? ?? false,
-      maxConcurrency: json['maxConcurrency'] as int? ?? 5,
+      accessKeyId: requireNonEmptyString('accessKeyId'),
+      accessKeySecret: requireNonEmptyString('accessKeySecret'),
+      bucketName: requireNonEmptyString('bucketName'),
+      endpoint: endpoint,
+      region: requireNonEmptyString('region'),
+      securityToken: optionalString('securityToken'),
+      cname: optionalBool('cname', defaultValue: false),
+      enableLogInterceptor: optionalBool(
+        'enableLogInterceptor',
+        defaultValue: false,
+      ),
+      maxConcurrency: optionalPositiveInt('maxConcurrency', defaultValue: 5),
     );
   }
 

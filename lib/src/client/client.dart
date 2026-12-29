@@ -6,6 +6,7 @@ import 'package:dart_aliyun_oss/src/config/config.dart';
 import 'package:dart_aliyun_oss/src/interfaces/service.dart';
 import 'package:dart_aliyun_oss/src/interfaces/sign_strategy.dart';
 import 'package:dart_aliyun_oss/src/models/models.dart';
+import 'package:dart_aliyun_oss/src/platform/io_shim.dart';
 import 'package:dart_aliyun_oss/src/strategy/strategy.dart';
 import 'package:dart_aliyun_oss/src/utils/utils.dart';
 import 'package:dio/dio.dart';
@@ -563,7 +564,10 @@ class OSSClient
       normalizedHeaders['content-length'] = contentLength;
     }
     normalizedHeaders['x-oss-date'] = date;
-    normalizedHeaders['date'] = date; // 有些场景可能需要 Date
+    // 浏览器 Fetch 规范禁止手动设置 Date 请求头，Web 端仅保留 x-oss-date。
+    if (!isWeb) {
+      normalizedHeaders['date'] = date;
+    }
 
     // 调用方可能只在 OSSRequestParams 里指定签名版本，不能被方法默认值覆盖。
     final bool effectiveIsV1Signature =

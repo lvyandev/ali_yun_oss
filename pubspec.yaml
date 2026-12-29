@@ -1,6 +1,6 @@
 name: dart_aliyun_oss
 description: Dart client SDK for Alibaba Cloud Object Storage Service (OSS). Supports file upload, download, multipart upload, signed URLs and more.
-version: 1.5.1
+version: 1.5.2
 homepage: https://github.com/lvyandev/ali_yun_oss
 repository: https://github.com/lvyandev/ali_yun_oss
 issue_tracker: https://github.com/lvyandev/ali_yun_oss/issues
@@ -39,7 +39,7 @@ environment:
 dependencies:
   convert: ^3.1.2
   crypto: ^3.0.7
-  dio: ^5.9.2
+  dio: '>=5.9.2 <6.0.0'
   xml: '>=6.6.1 <8.0.0'
 
 dev_dependencies:

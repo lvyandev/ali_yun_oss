@@ -2,6 +2,12 @@
 
 [English](CHANGELOG.md) | [中文](CHANGELOG_zh.md)
 
+## 1.5.2 - 2026-12-29
+
+- **Multipart upload reliability & progress**: Add optional `partRetryCount` (default `2`) with cancellable exponential backoff for transient network/5xx/timeout part errors (failing immediately on cancellation or 4xx), aggregate real-time per-part `onSendProgress` via `partSentBytes`, skip redundant `listParts` RTT on fresh `resumableUpload` calls without an existing checkpoint, and add optional `onCredentialsExpired` STS refresh callback serialized across concurrent parts.
+- **Web/Wasm streaming & header compatibility**: Add `multipartUploadFromBytes` and `multipartUploadFromStream` without local `File` dependency; omit the browser-forbidden `Date` request header on Web/Wasm targets while keeping `x-oss-date` and identical V1/V4 signatures.
+- **Async IO, cancellation leak fix & config validation**: Replace sync file checks in async `multipartUpload`/`resumableUpload`/`putObject` paths with async `exists()`/`length()`/`stat()` (adding `fromFileAsync` & `matchesFileAsync` on `OSSMultipartUploadCheckpoint`); replace accumulating `parentToken.whenCancel.then(...)` closures with an `Expando`-backed detachable `CancelTokenLink` disposed in `finally`; validate required and optional fields in `OSSConfig.fromJson` with clear `ArgumentError` messages.
+
 ## 1.5.1 - 2026-12-29
 
 - **V1 & V4 signing fixes**: Properly decode segment characters (`+`, `#`, `?`, `&`, `=`, `%`), unconditionally prepend `/$bucket`, omit empty `CanonicalizedOSSHeaders` newline, normalize V4 `additionalHeaders` casing & leading `/` across all signing/URL builders, and deduplicate `Date`/`Authorization`/`x-oss-*` headers case-insensitively.

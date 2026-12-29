@@ -78,12 +78,47 @@ class OSSMultipartUploadCheckpoint {
   /// 已成功上传的分片信息。
   final List<PartInfo> uploadedParts;
 
+  /// 基于本地文件异步创建检查点（避免在异步链路中阻塞事件循环）。
+  static Future<OSSMultipartUploadCheckpoint> fromFileAsync({
+    required File file,
+    required String objectKey,
+    required String uploadId,
+    required int partSize,
+    List<PartInfo> uploadedParts = const <PartInfo>[],
+  }) async {
+    // ignore: avoid_slow_async_io
+    final FileStat stat = await file.stat();
+    return OSSMultipartUploadCheckpoint(
+      objectKey: objectKey,
+      uploadId: uploadId,
+      fileSize: stat.size,
+      fileLastModified: stat.modified.toUtc().millisecondsSinceEpoch,
+      partSize: partSize,
+      uploadedParts: uploadedParts,
+    );
+  }
+
   /// 检查当前本地文件是否仍匹配该检查点。
   bool matchesFile(File file, String expectedObjectKey) {
     if (objectKey != expectedObjectKey || !file.existsSync()) {
       return false;
     }
     final FileStat stat = file.statSync();
+    return stat.size == fileSize &&
+        stat.modified.toUtc().millisecondsSinceEpoch == fileLastModified;
+  }
+
+  /// 异步检查当前本地文件是否仍匹配该检查点。
+  Future<bool> matchesFileAsync(File file, String expectedObjectKey) async {
+    if (objectKey != expectedObjectKey) {
+      return false;
+    }
+    // ignore: avoid_slow_async_io
+    if (!await file.exists()) {
+      return false;
+    }
+    // ignore: avoid_slow_async_io
+    final FileStat stat = await file.stat();
     return stat.size == fileSize &&
         stat.modified.toUtc().millisecondsSinceEpoch == fileLastModified;
   }

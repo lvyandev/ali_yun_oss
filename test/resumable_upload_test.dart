@@ -92,7 +92,8 @@ void main() {
       );
 
       expect(adapter.abortRequests, 0);
-      expect(adapter.uploadedPartNumbers, <int>[1, 2]);
+      // 默认 partRetryCount=2，分片 2 返回 500 时会重试 2 次（共 3 次尝试）
+      expect(adapter.uploadedPartNumbers, <int>[1, 2, 2, 2]);
     });
 
     test('abortOnError 为 true 时失败会主动清理 uploadId', () async {

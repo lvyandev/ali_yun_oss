@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
+import 'package:dart_aliyun_oss/src/platform/io_shim.dart';
 import 'package:dart_aliyun_oss/src/utils/utils.dart';
 
 /// 阿里云OSS V1版本签名工具类
@@ -260,6 +261,11 @@ class AliOssV1SignUtils {
       ossHeaders['${_ossHeaderPrefix}security-token'] = securityToken;
     }
 
+    // Web 端浏览器 Fetch 禁止手动设置 Date，确保直接调用时也携带 x-oss-date。
+    if (isWeb) {
+      ossHeaders.putIfAbsent('${_ossHeaderPrefix}date', () => date);
+    }
+
     // 构建OSS签名
     final String sign = signature(
       accessKeyId: accessKeyId,
@@ -281,7 +287,7 @@ class AliOssV1SignUtils {
       if (effectiveContentType != null) 'content-type': effectiveContentType,
       if (effectiveContentMd5 != null) 'content-md5': effectiveContentMd5,
       if (contentLength != null) 'content-length': contentLength,
-      'Date': date,
+      if (!isWeb) 'Date': date,
       'Authorization': sign,
     };
 
