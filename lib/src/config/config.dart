@@ -28,7 +28,7 @@ class OSSConfig {
   /// - [region] OSS服务的地域
   /// - [cname] 是否启用自定义域名（CNAME），默认为false
   /// - [dio] 可选的自定义Dio实例
-  /// - [enableLogInterceptor] 是否启用日志拦截器,默认为true
+  /// - [enableLogInterceptor] 是否启用日志拦截器,默认为false
   /// - [interceptors] 可选的自定义拦截器列表
   /// - [maxConcurrency] 分片上传的最大并发数,默认为5
   const OSSConfig({
@@ -36,14 +36,18 @@ class OSSConfig {
     required this.accessKeySecretProvider,
     this.securityTokenProvider,
     required this.bucketName,
-    required this.endpoint,
+    required String endpoint,
     required this.region,
     this.cname = false,
     this.dio,
-    this.enableLogInterceptor = true,
+    this.enableLogInterceptor = false,
     this.interceptors,
     this.maxConcurrency = 5,
-  });
+  })  : _endpoint = endpoint,
+        _isStatic = false,
+        _staticAccessKeyId = null,
+        _staticAccessKeySecret = null,
+        _staticSecurityToken = null;
 
   /// 便捷构造函数（向后兼容静态值）
   ///
@@ -59,35 +63,30 @@ class OSSConfig {
   /// - [region] OSS服务的地域
   /// - [cname] 是否启用自定义域名（CNAME），默认为false
   /// - [dio] 可选的自定义Dio实例
-  /// - [enableLogInterceptor] 是否启用日志拦截器,默认为true
+  /// - [enableLogInterceptor] 是否启用日志拦截器,默认为false
   /// - [interceptors] 可选的自定义拦截器列表
   /// - [maxConcurrency] 分片上传的最大并发数,默认为5
   OSSConfig.static({
     required String accessKeyId,
     required String accessKeySecret,
     String? securityToken,
-    required String bucketName,
+    required this.bucketName,
     required String endpoint,
-    required String region,
-    bool cname = false,
-    Dio? dio,
-    bool enableLogInterceptor = true,
-    List<Interceptor>? interceptors,
-    int maxConcurrency = 5,
-  }) : this(
-          accessKeyIdProvider: () => accessKeyId,
-          accessKeySecretProvider: () => accessKeySecret,
-          securityTokenProvider:
-              securityToken != null ? () => securityToken : null,
-          bucketName: bucketName,
-          endpoint: endpoint,
-          region: region,
-          cname: cname,
-          dio: dio,
-          enableLogInterceptor: enableLogInterceptor,
-          interceptors: interceptors,
-          maxConcurrency: maxConcurrency,
-        );
+    required this.region,
+    this.cname = false,
+    this.dio,
+    this.enableLogInterceptor = false,
+    this.interceptors,
+    this.maxConcurrency = 5,
+  })  : accessKeyIdProvider = (() => accessKeyId),
+        accessKeySecretProvider = (() => accessKeySecret),
+        securityTokenProvider =
+            securityToken != null ? (() => securityToken) : null,
+        _endpoint = endpoint,
+        _isStatic = true,
+        _staticAccessKeyId = accessKeyId,
+        _staticAccessKeySecret = accessKeySecret,
+        _staticSecurityToken = securityToken;
 
   /// 从 JSON 数据创建 OSSConfig 实例
   ///
@@ -107,10 +106,34 @@ class OSSConfig {
       region: json['region'] as String,
       securityToken: json['securityToken'] as String?,
       cname: json['cname'] as bool? ?? false,
-      enableLogInterceptor: json['enableLogInterceptor'] as bool? ?? true,
+      enableLogInterceptor: json['enableLogInterceptor'] as bool? ?? false,
       maxConcurrency: json['maxConcurrency'] as int? ?? 5,
     );
   }
+
+  /// 规范化 Endpoint，剥离意外携带的 `http://`/`https://` 协议前缀与尾部 `/`
+  static String normalizeEndpoint(String endpoint) {
+    String normalized = endpoint.trim();
+    final String lower = normalized.toLowerCase();
+    if (lower.startsWith('https://')) {
+      normalized = normalized.substring(8);
+    } else if (lower.startsWith('http://')) {
+      normalized = normalized.substring(7);
+    }
+    while (normalized.endsWith('/')) {
+      normalized = normalized.substring(0, normalized.length - 1);
+    }
+    return normalized;
+  }
+
+  /// 原始传入的 endpoint，读取 [endpoint] 时自动去除协议前缀
+  final String _endpoint;
+
+  /// 标记是否为静态配置，避免在 `==` / `hashCode` 中调用动态 STS provider
+  final bool _isStatic;
+  final String? _staticAccessKeyId;
+  final String? _staticAccessKeySecret;
+  final String? _staticSecurityToken;
 
   /// 访问密钥ID获取函数
   ///
@@ -166,7 +189,9 @@ class OSSConfig {
   /// - 公网：'oss-cn-hangzhou.aliyuncs.com'
   /// - VPC网络：'oss-cn-hangzhou-internal.aliyuncs.com'
   /// - 自定义域名：'img.example.com'（需要设置cname=true）
-  final String endpoint;
+  ///
+  /// 若构造时误传入 `http://` 或 `https://` 前缀，将自动去除协议前缀和尾部 `/`。
+  String get endpoint => normalizeEndpoint(_endpoint);
 
   /// 是否启用自定义域名（CNAME）
   ///
@@ -273,14 +298,18 @@ class OSSConfig {
   /// 创建当前配置的副本,并可选择性地覆盖某些属性
   ///
   /// 这在需要修改配置的某些部分而保持其他部分不变时非常有用。
-  /// 注意：此方法只适用于静态配置，对于动态配置请重新创建OSSConfig实例。
+  /// 对动态 STS 配置调用时，会完整保留原有的动态 provider 闭包而不会提前冻结凭据。
   ///
   /// 参数：
-  /// - [accessKeyId] 新的 AccessKey ID
-  /// - [accessKeySecret] 新的 AccessKey Secret
+  /// - [accessKeyId] 新的静态 AccessKey ID（传入时覆盖原 ID provider）
+  /// - [accessKeySecret] 新的静态 AccessKey Secret（传入时覆盖原 Secret provider）
   /// - [bucketName] 新的存储空间名称
   /// - [endpoint] 新的端点
   /// - [region] 新的区域
+  /// - [securityToken] 新的静态安全令牌（传入时覆盖原 Token provider）
+  /// - [accessKeyIdProvider] 新的动态 AccessKey ID 获取函数
+  /// - [accessKeySecretProvider] 新的动态 AccessKey Secret 获取函数
+  /// - [securityTokenProvider] 新的动态安全令牌获取函数
   /// - [cname] 是否启用自定义域名
   /// - [dio] 新的 Dio 实例
   /// - [enableLogInterceptor] 是否启用日志拦截器
@@ -295,19 +324,50 @@ class OSSConfig {
     String? endpoint,
     String? region,
     String? securityToken,
+    String Function()? accessKeyIdProvider,
+    String Function()? accessKeySecretProvider,
+    String? Function()? securityTokenProvider,
     bool? cname,
     Dio? dio,
     bool? enableLogInterceptor,
     List<Interceptor>? interceptors,
     int? maxConcurrency,
   }) {
-    return OSSConfig.static(
-      accessKeyId: accessKeyId ?? this.accessKeyId,
-      accessKeySecret: accessKeySecret ?? this.accessKeySecret,
+    final bool hasProviderOverride = accessKeyIdProvider != null ||
+        accessKeySecretProvider != null ||
+        securityTokenProvider != null;
+
+    if (_isStatic && !hasProviderOverride) {
+      return OSSConfig.static(
+        accessKeyId: accessKeyId ?? _staticAccessKeyId!,
+        accessKeySecret: accessKeySecret ?? _staticAccessKeySecret!,
+        bucketName: bucketName ?? this.bucketName,
+        endpoint: endpoint ?? _endpoint,
+        region: region ?? this.region,
+        securityToken: securityToken ?? _staticSecurityToken,
+        cname: cname ?? this.cname,
+        dio: dio ?? this.dio,
+        enableLogInterceptor:
+            enableLogInterceptor ?? this.enableLogInterceptor,
+        interceptors: interceptors ?? this.interceptors,
+        maxConcurrency: maxConcurrency ?? this.maxConcurrency,
+      );
+    }
+
+    return OSSConfig(
+      accessKeyIdProvider: accessKeyIdProvider ??
+          (accessKeyId != null ? () => accessKeyId : this.accessKeyIdProvider),
+      accessKeySecretProvider: accessKeySecretProvider ??
+          (accessKeySecret != null
+              ? () => accessKeySecret
+              : this.accessKeySecretProvider),
+      securityTokenProvider: securityTokenProvider ??
+          (securityToken != null
+              ? () => securityToken
+              : this.securityTokenProvider),
       bucketName: bucketName ?? this.bucketName,
-      endpoint: endpoint ?? this.endpoint,
+      endpoint: endpoint ?? _endpoint,
       region: region ?? this.region,
-      securityToken: securityToken ?? this.securityToken,
       cname: cname ?? this.cname,
       dio: dio ?? this.dio,
       enableLogInterceptor: enableLogInterceptor ?? this.enableLogInterceptor,
@@ -321,12 +381,40 @@ class OSSConfig {
     String maskPrefix(String value) =>
         value.substring(0, min(3, value.length));
 
-    final String securityTokenStr = securityToken != null
-        ? 'securityToken: ${maskPrefix(securityToken!)}***, '
-        : '';
+    String safeMask(String? Function() getter) {
+      try {
+        final String? value = getter();
+        if (value == null) {
+          return '';
+        }
+        return '${maskPrefix(value)}***';
+      } catch (_) {
+        return '<unavailable>';
+      }
+    }
 
-    return 'OSSConfig(accessKeyId: ${maskPrefix(accessKeyId)}***, '
-        'accessKeySecret: ${maskPrefix(accessKeySecret)}***, '
+    final String maskedAccessKeyId = _isStatic
+        ? '${maskPrefix(_staticAccessKeyId!)}***'
+        : safeMask(accessKeyIdProvider);
+    final String maskedAccessKeySecret = _isStatic
+        ? '${maskPrefix(_staticAccessKeySecret!)}***'
+        : safeMask(accessKeySecretProvider);
+
+    String securityTokenStr = '';
+    if (_isStatic) {
+      if (_staticSecurityToken != null) {
+        securityTokenStr =
+            'securityToken: ${maskPrefix(_staticSecurityToken!)}***, ';
+      }
+    } else if (securityTokenProvider != null) {
+      final String maskedToken = safeMask(securityTokenProvider!);
+      if (maskedToken.isNotEmpty) {
+        securityTokenStr = 'securityToken: $maskedToken, ';
+      }
+    }
+
+    return 'OSSConfig(accessKeyId: $maskedAccessKeyId, '
+        'accessKeySecret: $maskedAccessKeySecret, '
         'bucketName: $bucketName, '
         'endpoint: $endpoint, '
         'region: $region, '
@@ -342,29 +430,58 @@ class OSSConfig {
       return true;
     }
 
-    return other is OSSConfig &&
-        other.accessKeyId == accessKeyId &&
-        other.accessKeySecret == accessKeySecret &&
-        other.bucketName == bucketName &&
-        other.endpoint == endpoint &&
-        other.region == region &&
-        other.cname == cname &&
-        other.securityToken == securityToken &&
-        other.enableLogInterceptor == enableLogInterceptor &&
-        other.maxConcurrency == maxConcurrency;
+    if (other is! OSSConfig) {
+      return false;
+    }
+
+    if (other.bucketName != bucketName ||
+        other.endpoint != endpoint ||
+        other.region != region ||
+        other.cname != cname ||
+        other.enableLogInterceptor != enableLogInterceptor ||
+        other.maxConcurrency != maxConcurrency) {
+      return false;
+    }
+
+    if (_isStatic && other._isStatic) {
+      return other._staticAccessKeyId == _staticAccessKeyId &&
+          other._staticAccessKeySecret == _staticAccessKeySecret &&
+          other._staticSecurityToken == _staticSecurityToken;
+    }
+
+    // 动态 STS 配置仅比较 provider 引用，绝不触发 closure 调用、副作用或异常
+    return other._isStatic == _isStatic &&
+        other.accessKeyIdProvider == accessKeyIdProvider &&
+        other.accessKeySecretProvider == accessKeySecretProvider &&
+        other.securityTokenProvider == securityTokenProvider;
     // 注意：我们不比较 dio 和 interceptors,因为它们可能包含不可比较的对象
   }
 
   @override
   int get hashCode {
+    if (_isStatic) {
+      return Object.hash(
+        _isStatic,
+        _staticAccessKeyId,
+        _staticAccessKeySecret,
+        _staticSecurityToken,
+        bucketName,
+        endpoint,
+        region,
+        cname,
+        enableLogInterceptor,
+        maxConcurrency,
+      );
+    }
     return Object.hash(
-      accessKeyId,
-      accessKeySecret,
+      _isStatic,
+      accessKeyIdProvider,
+      accessKeySecretProvider,
+      securityTokenProvider,
       bucketName,
       endpoint,
       region,
       cname,
-      securityToken,
       enableLogInterceptor,
       maxConcurrency,
     );

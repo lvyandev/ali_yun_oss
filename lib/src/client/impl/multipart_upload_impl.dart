@@ -108,8 +108,26 @@ mixin MultipartUploadImpl on IOSSService {
       List<PartInfo?> uploadedPartsInfo = <PartInfo?>[];
       int totalUploadedSize = 0;
       bool hasErrorOccurred = false;
+      Object? firstError;
+      StackTrace? firstStackTrace;
 
       try {
+        if (ossObjectKey.isEmpty) {
+          throw const OSSException(
+            type: OSSErrorType.invalidArgument,
+            message: 'OSS 对象键不能为空',
+          );
+        }
+
+        final int effectiveMaxConcurrency =
+            maxConcurrency ?? client.config.maxConcurrency;
+        if (effectiveMaxConcurrency < 1) {
+          throw const OSSException(
+            type: OSSErrorType.invalidArgument,
+            message: 'maxConcurrency 必须大于等于 1',
+          );
+        }
+
         // 1. 检查文件是否存在
         if (!file.existsSync()) {
           throw OSSException(
@@ -135,19 +153,20 @@ mixin MultipartUploadImpl on IOSSService {
         final int numParts = partConfig.numberOfParts;
         final int partSize = partConfig.partSize;
 
-        // 验证分片大小是否在允许范围内
-        if (partSize < 100 * 1024 || partSize > 5 * 1024 * 1024 * 1024) {
-          throw const OSSException(
-            type: OSSErrorType.invalidArgument,
-            message: '分片大小必须在 100KB 到 5GB 之间',
-          );
-        }
-
         // 验证分片数量是否在允许范围内
         if (numParts < 1 || numParts > 10000) {
           throw const OSSException(
             type: OSSErrorType.invalidArgument,
             message: '分片数量必须在 1 到 10000 之间',
+          );
+        }
+
+        // 验证分片大小是否在允许范围内（单分片文件允许小于 100KB）
+        if (partSize > 5 * 1024 * 1024 * 1024 ||
+            (numParts > 1 && partSize < 100 * 1024)) {
+          throw const OSSException(
+            type: OSSErrorType.invalidArgument,
+            message: '分片大小必须在 100KB 到 5GB 之间',
           );
         }
 
@@ -181,11 +200,28 @@ mixin MultipartUploadImpl on IOSSService {
           );
         }
 
-        // 4. 并发上传分片 - 使用信号量控制并发
-        final Semaphore semaphore = Semaphore(
-          maxConcurrency ?? client.config.maxConcurrency,
-        );
+        // 4. 并发上传分片 - 使用信号量控制并发，并使用级联子令牌在首个分片失败时立即中止兄弟分片
+        final CancelToken partCancelToken =
+            _createLinkedChildCancelToken(effectiveToken);
+        final Semaphore semaphore = Semaphore(effectiveMaxConcurrency);
         final List<Future<void>> partTasks = <Future<void>>[];
+
+        void recordPartFailure(Object error, StackTrace stackTrace) {
+          if (effectiveToken.isCancelled) {
+            return;
+          }
+          if (hasErrorOccurred && _isCancellationError(error)) {
+            return;
+          }
+          if (!hasErrorOccurred) {
+            hasErrorOccurred = true;
+            firstError = error;
+            firstStackTrace = stackTrace;
+            if (!partCancelToken.isCancelled) {
+              partCancelToken.cancel('Sibling part upload failed');
+            }
+          }
+        }
 
         for (int i = 0; i < numParts; i++) {
           final int partNumber = i + 1;
@@ -198,7 +234,9 @@ mixin MultipartUploadImpl on IOSSService {
 
           // 为每个分片创建一个独立的上传任务,使用信号量控制并发
           final Future<void> partTask = semaphore.acquire().then((_) async {
-            if (hasErrorOccurred || effectiveToken.isCancelled) {
+            if (hasErrorOccurred ||
+                partCancelToken.isCancelled ||
+                effectiveToken.isCancelled) {
               semaphore.release();
               return;
             }
@@ -214,35 +252,31 @@ mixin MultipartUploadImpl on IOSSService {
                 partNumber: partNumber,
                 uploadId: uploadId!,
                 params: params,
-                effectiveToken: effectiveToken,
+                effectiveToken: partCancelToken,
                 onPartProgress: onPartProgress,
-                isErrorGlobally: hasErrorOccurred,
-                onSuccess: (PartInfo partInfo) {
-                  uploadedPartsInfo[i] = partInfo;
-                  if (!hasErrorOccurred) {
-                    totalUploadedSize += readLength;
-                    params?.onSendProgress
-                        ?.call(totalUploadedSize, totalFileSize);
-                  }
+                onSuccess: (PartInfo partInfo) async {
+                  await progressLock.synchronized(() {
+                    uploadedPartsInfo[i] = partInfo;
+                    if (!hasErrorOccurred && !partCancelToken.isCancelled) {
+                      totalUploadedSize += readLength;
+                      params?.onSendProgress
+                          ?.call(totalUploadedSize, totalFileSize);
+                    }
+                  });
                 },
-                onError: (dynamic e, StackTrace s) {
+                onError: (Object e, StackTrace s) {
                   log(
                     '上传分片 $partNumber 时出错',
                     error: e,
                     stackTrace: s,
                     level: 1000,
                   );
-                  hasErrorOccurred = true;
+                  recordPartFailure(e, s);
                 },
               );
             } catch (e, s) {
               log('处理分片 $partNumber 时出错', error: e, stackTrace: s, level: 1000);
-              await progressLock.synchronized(() {
-                if (!hasErrorOccurred) {
-                  hasErrorOccurred = true;
-                }
-              });
-              rethrow;
+              recordPartFailure(e, s);
             } finally {
               semaphore.release();
             }
@@ -251,21 +285,35 @@ mixin MultipartUploadImpl on IOSSService {
           partTasks.add(partTask);
         }
 
-        // 等待所有任务完成
+        // 等待所有任务（含被立即取消的兄弟分片）安全释放文件句柄并退出
         await Future.wait(partTasks);
 
-        // 检查是否有错误发生或请求被取消
-        if (hasErrorOccurred) {
-          throw const OSSException(
-            type: OSSErrorType.uploadPartFailed,
-            message: '分片上传过程中发生错误,上传已中止。',
-          );
-        }
-
+        // 检查请求是否被调用方取消
         if (effectiveToken.isCancelled) {
           throw const OSSException(
             type: OSSErrorType.requestCancelled,
             message: '分片上传在上传分片过程中被取消。',
+          );
+        }
+
+        // 检查是否有分片失败，保留首个真实错误类型
+        if (hasErrorOccurred) {
+          if (firstError is OSSException) {
+            Error.throwWithStackTrace(firstError!, firstStackTrace!);
+          }
+          if (firstError != null) {
+            Error.throwWithStackTrace(
+              OSSException.fromError(
+                firstError!,
+                message: '分片上传过程中发生错误: $firstError',
+                type: OSSErrorType.uploadPartFailed,
+              ),
+              firstStackTrace!,
+            );
+          }
+          throw const OSSException(
+            type: OSSErrorType.uploadPartFailed,
+            message: '分片上传过程中发生错误,上传已中止。',
           );
         }
 
@@ -289,7 +337,7 @@ mixin MultipartUploadImpl on IOSSService {
         );
 
         return completeResponse;
-      } catch (e) {
+      } catch (e, stackTrace) {
         // 如果上传过程中出错,尝试中止分片上传
         if (uploadId != null && uploadId.isNotEmpty) {
           try {
@@ -308,22 +356,17 @@ mixin MultipartUploadImpl on IOSSService {
           }
         }
 
-        // 重新抛出原始异常
+        // 重新抛出异常，保留原有 OSSException 及 403/404/Cancel 等真实错误类型
         if (e is OSSException) {
           rethrow;
-        } else if (e is DioException && e.type == DioExceptionType.cancel) {
-          throw OSSException(
-            type: OSSErrorType.requestCancelled,
-            message: '分片上传被取消。',
-            originalError: e,
-          );
-        } else {
-          throw OSSException(
-            type: OSSErrorType.unknown,
-            message: '分片上传失败: $e',
-            originalError: e,
-          );
         }
+        Error.throwWithStackTrace(
+          OSSException.fromError(
+            e,
+            message: '分片上传失败: ${e is DioException ? (e.message ?? e) : e}',
+          ),
+          stackTrace,
+        );
       }
     });
   }
@@ -442,9 +485,28 @@ mixin MultipartUploadImpl on IOSSService {
         bool hasErrorOccurred = false;
         Object? firstError;
         StackTrace? firstStackTrace;
+        final CancelToken partCancelToken =
+            _createLinkedChildCancelToken(effectiveToken);
         final Lock checkpointLock = Lock();
         final Semaphore semaphore = Semaphore(maxConcurrency);
         final List<Future<void>> partTasks = <Future<void>>[];
+
+        void recordPartFailure(Object error, StackTrace stackTrace) {
+          if (effectiveToken.isCancelled) {
+            return;
+          }
+          if (hasErrorOccurred && _isCancellationError(error)) {
+            return;
+          }
+          if (!hasErrorOccurred) {
+            hasErrorOccurred = true;
+            firstError = error;
+            firstStackTrace = stackTrace;
+            if (!partCancelToken.isCancelled) {
+              partCancelToken.cancel('Sibling part upload failed');
+            }
+          }
+        }
 
         for (int partIndex = 0; partIndex < numberOfParts; partIndex++) {
           final int partNumber = partIndex + 1;
@@ -459,7 +521,9 @@ mixin MultipartUploadImpl on IOSSService {
           );
 
           final Future<void> partTask = semaphore.acquire().then((_) async {
-            if (hasErrorOccurred || effectiveToken.isCancelled) {
+            if (hasErrorOccurred ||
+                partCancelToken.isCancelled ||
+                effectiveToken.isCancelled) {
               semaphore.release();
               return;
             }
@@ -474,9 +538,8 @@ mixin MultipartUploadImpl on IOSSService {
                 partNumber: partNumber,
                 uploadId: uploadId!,
                 params: effectiveParams,
-                effectiveToken: effectiveToken,
+                effectiveToken: partCancelToken,
                 onPartProgress: onPartProgress,
-                isErrorGlobally: hasErrorOccurred,
                 onSuccess: (PartInfo partInfo) async {
                   await checkpointLock.synchronized(() async {
                     uploadedPartsByNumber[partNumber] = partInfo;
@@ -491,17 +554,10 @@ mixin MultipartUploadImpl on IOSSService {
                     await _notifyCheckpoint(onCheckpoint, currentCheckpoint!);
                   });
                 },
-                onError: (dynamic error, StackTrace stackTrace) {
-                  hasErrorOccurred = true;
-                  firstError ??= error;
-                  firstStackTrace ??= stackTrace;
-                },
+                onError: recordPartFailure,
               );
             } catch (error, stackTrace) {
-              hasErrorOccurred = true;
-              firstError ??= error;
-              firstStackTrace ??= stackTrace;
-              rethrow;
+              recordPartFailure(error, stackTrace);
             } finally {
               semaphore.release();
             }
@@ -523,10 +579,19 @@ mixin MultipartUploadImpl on IOSSService {
           if (firstError is OSSException) {
             Error.throwWithStackTrace(firstError!, firstStackTrace!);
           }
-          throw OSSException(
+          if (firstError != null) {
+            Error.throwWithStackTrace(
+              OSSException.fromError(
+                firstError!,
+                message: '断点续传上传分片失败: $firstError',
+                type: OSSErrorType.uploadPartFailed,
+              ),
+              firstStackTrace!,
+            );
+          }
+          throw const OSSException(
             type: OSSErrorType.uploadPartFailed,
-            message: '断点续传上传分片失败: $firstError',
-            originalError: firstError,
+            message: '断点续传上传分片失败。',
           );
         }
 
@@ -550,7 +615,7 @@ mixin MultipartUploadImpl on IOSSService {
         );
 
         return completeResponse;
-      } catch (error) {
+      } catch (error, stackTrace) {
         if (abortOnError && uploadId != null && uploadId.isNotEmpty) {
           try {
             await client.abortMultipartUpload(
@@ -566,17 +631,13 @@ mixin MultipartUploadImpl on IOSSService {
         if (error is OSSException) {
           rethrow;
         }
-        if (error is DioException && error.type == DioExceptionType.cancel) {
-          throw OSSException(
-            type: OSSErrorType.requestCancelled,
-            message: '断点续传上传被取消。',
-            originalError: error,
-          );
-        }
-        throw OSSException(
-          type: OSSErrorType.unknown,
-          message: '断点续传上传失败: $error',
-          originalError: error,
+        Error.throwWithStackTrace(
+          OSSException.fromError(
+            error,
+            message:
+                '断点续传上传失败: ${error is DioException ? (error.message ?? error) : error}',
+          ),
+          stackTrace,
         );
       }
     });
@@ -718,6 +779,28 @@ mixin MultipartUploadImpl on IOSSService {
     await onCheckpoint(checkpoint);
   }
 
+  CancelToken _createLinkedChildCancelToken(CancelToken parentToken) {
+    final CancelToken childToken = CancelToken();
+    if (parentToken.isCancelled) {
+      childToken.cancel(parentToken.cancelError?.error ?? 'Parent cancelled');
+      return childToken;
+    }
+    unawaited(
+      parentToken.whenCancel.then((DioException cancelError) {
+        if (!childToken.isCancelled) {
+          childToken.cancel(cancelError.error ?? 'Parent cancelled');
+        }
+      }),
+    );
+    return childToken;
+  }
+
+  bool _isCancellationError(Object error) {
+    return (error is OSSException &&
+            error.type == OSSErrorType.requestCancelled) ||
+        (error is DioException && CancelToken.isCancel(error));
+  }
+
   /// 流式上传单个分片,避免一次性加载整个分片到内存
   Future<void> _uploadPartStreaming({
     required OSSClient client,
@@ -730,12 +813,11 @@ mixin MultipartUploadImpl on IOSSService {
     required OSSRequestParams? params,
     required CancelToken effectiveToken,
     required PartProgressCallback? onPartProgress,
-    required bool isErrorGlobally,
     required FutureOr<void> Function(PartInfo partInfo) onSuccess,
-    required void Function(dynamic error, StackTrace stackTrace) onError,
+    required void Function(Object error, StackTrace stackTrace) onError,
   }) async {
     try {
-      if (effectiveToken.isCancelled || isErrorGlobally) {
+      if (effectiveToken.isCancelled) {
         return;
       }
 

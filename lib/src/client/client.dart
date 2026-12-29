@@ -311,6 +311,9 @@ class OSSClient
     if (config.bucketName.isEmpty) {
       throw ArgumentError('bucketName 不能为空');
     }
+    if (config.maxConcurrency < 1) {
+      throw ArgumentError('maxConcurrency 必须大于等于 1');
+    }
   }
 
   //============================================================
@@ -355,13 +358,14 @@ class OSSClient
   /// 释放当前客户端持有的请求资源。
   ///
   /// 该方法会先取消当前客户端管理的所有请求。若底层 [Dio] 由 SDK 内部创建，
-  /// 会同步关闭该 Dio；若 [Dio] 来自 [OSSConfig.dio]，默认由调用方自行管理。
+  /// 会同步关闭该 Dio；若 [Dio] 来自 [OSSConfig.dio]（宿主共享），绝不会关闭
+  /// 宿主的 `httpClientAdapter`（即使 [force] 为 true）。
   ///
   /// 参数：
-  /// - [force] 为 true 时，即使 Dio 由调用方传入也会强制关闭
+  /// - [force] 当底层 [Dio] 由 SDK 自建时，是否强制关闭仍在进行的连接
   void dispose({bool force = false}) {
     cancelAll();
-    if (_ownsDio || force) {
+    if (_ownsDio) {
       requestHandler.close(force: force);
     }
     if (identical(_defaultInstance, this)) {
@@ -434,10 +438,11 @@ class OSSClient
         ? config.endpoint // 使用自定义域名
         : '$bucketName.${config.endpoint}'; // 使用标准OSS域名格式
 
-    final String encodedPath = fileKey.isEmpty
+    final String normalizedKey = OSSUtils.normalizeObjectKey(fileKey);
+    final String encodedPath = normalizedKey.isEmpty
         ? '/'
         : OSSUtils.ossUriEncode(
-            fileKey.startsWith('/') ? fileKey : '/$fileKey',
+            '/$normalizedKey',
             encodeSlash: false,
           );
     final String encodedQuery = stringQueryParams == null
@@ -512,6 +517,7 @@ class OSSClient
 
     // 准备参数
     final String bucket = bucketName ?? params?.bucketName ?? config.bucketName;
+    final String normalizedKey = OSSUtils.normalizeObjectKey(fileKey);
     final DateTime now = dateTime ?? params?.dateTime ?? DateTime.now().toUtc();
     final String date = DateFormatter.formatHttpDate(now);
 
@@ -527,7 +533,7 @@ class OSSClient
     // 构建URI
     final Uri uri = buildOssUri(
       bucket: bucket,
-      fileKey: fileKey,
+      fileKey: normalizedKey,
       queryParameters: mergedQueryParams,
     );
 
@@ -577,7 +583,7 @@ class OSSClient
       method: method,
       uri: uri,
       bucket: bucket,
-      fileKey: fileKey,
+      fileKey: normalizedKey,
       headers: normalizedHeaders,
       contentType: contentType,
       contentLength: contentLength,

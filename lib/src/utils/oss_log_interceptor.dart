@@ -47,6 +47,31 @@ class OSSLogInterceptor extends Interceptor {
     'x-oss-credential',
   };
 
+  static final RegExp _sensitiveQueryParamPattern = RegExp(
+    r'([?&])(x-oss-security-token|security-token|x-oss-signature|signature|ossaccesskeyid|x-oss-credential)=([^&\s\)\]\}>",\x27]*)',
+    caseSensitive: false,
+  );
+
+  static final RegExp _sensitiveHeaderLinePattern = RegExp(
+    r'\b(authorization|proxy-authorization|x-oss-security-token)\s*:\s*([^\r\n,;\}\]]+)',
+    caseSensitive: false,
+  );
+
+  /// 对错误文本/日志中可能内嵌的预签名查询参数与敏感头做脱敏处理。
+  static String sanitizeText(String text) {
+    if (text.isEmpty) {
+      return text;
+    }
+    final String querySanitized = text.replaceAllMapped(
+      _sensitiveQueryParamPattern,
+      (Match match) => '${match.group(1)}${match.group(2)}=***MASKED***',
+    );
+    return querySanitized.replaceAllMapped(
+      _sensitiveHeaderLinePattern,
+      (Match match) => '${match.group(1)}: *** MASKED ***',
+    );
+  }
+
   /// 对带预签名或 STS 凭据参数的 URI 做脱敏处理，防止签名/令牌落入日志。
   static Uri sanitizeUri(Uri uri) {
     if (uri.queryParametersAll.isEmpty) {
@@ -202,11 +227,12 @@ class OSSLogInterceptor extends Interceptor {
   @override
   void onError(DioException err, ErrorInterceptorHandler handler) {
     if (error) {
+      final String sanitizedError = sanitizeText(err.toString());
       if (groupPrint) {
         final StringBuffer buf = StringBuffer();
         buf.writeln('*** OSS Error ***');
         buf.writeln(_kvLine('uri', sanitizeUri(err.requestOptions.uri)));
-        buf.writeln(err.toString());
+        buf.writeln(sanitizedError);
         final Response<dynamic>? resp = err.response;
         if (resp != null) {
           buf.writeln('--- Response Snapshot ---');
@@ -223,16 +249,16 @@ class OSSLogInterceptor extends Interceptor {
           }
           if (responseBody) {
             buf.writeln('Response Data:');
-            buf.writeln(_formatData(resp.data));
+            buf.writeln(sanitizeText(_formatData(resp.data)));
           }
         }
         logPrint(buf.toString());
       } else {
         logPrint('*** OSS Error ***:');
         logPrint('uri: ${sanitizeUri(err.requestOptions.uri)}');
-        logPrint('$err');
+        logPrint(sanitizedError);
         if (err.response != null) {
-          _printResponse(err.response!);
+          _printResponse(err.response!, sanitizeBody: true);
         }
         logPrint('');
       }
@@ -243,7 +269,10 @@ class OSSLogInterceptor extends Interceptor {
   /// 打印响应的详细信息
   ///
   /// [response] Dio 响应对象
-  void _printResponse(Response<dynamic> response) {
+  void _printResponse(
+    Response<dynamic> response, {
+    bool sanitizeBody = false,
+  }) {
     _printKV('uri', sanitizeUri(response.requestOptions.uri));
     if (responseHeader) {
       _printKV('statusCode', response.statusCode);
@@ -259,7 +288,11 @@ class OSSLogInterceptor extends Interceptor {
     }
     if (responseBody) {
       logPrint('Response Data:');
-      _printData(response.data);
+      if (sanitizeBody) {
+        logPrint(sanitizeText(_formatData(response.data)));
+      } else {
+        _printData(response.data);
+      }
     }
     logPrint('');
   }

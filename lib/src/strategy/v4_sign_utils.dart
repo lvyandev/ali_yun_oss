@@ -99,15 +99,13 @@ class AliOssV4SignUtils {
     String? securityToken,
     DateTime? dateTime,
   }) {
-    // 创建headers的副本, 避免修改原始map
-    final Map<String, dynamic> headersToSign = <String, dynamic>{...headers};
-    // 将默认参与签名但尚未存在的头补全为空；若存在大小写异构键（如 Content-Type）则沿用其值，避免覆盖失效
-    final Map<String, dynamic> lowerLookup = <String, dynamic>{
-      for (final MapEntry<String, dynamic> entry in headers.entries)
-        entry.key.toLowerCase(): entry.value,
-    };
-    for (final String key in _defaultSignHeaders) {
-      headersToSign[key] = lowerLookup[key];
+    // 统一将请求头键名转为小写并去重，避免大小写异构键覆盖签名头
+    final Map<String, dynamic> headersToSign = <String, dynamic>{};
+    headers.forEach((String k, dynamic v) {
+      headersToSign[k.toLowerCase()] = v;
+    });
+    for (final String defaultKey in _defaultSignHeaders) {
+      headersToSign.putIfAbsent(defaultKey, () => null);
     }
 
     // 1. 处理时间相关参数
@@ -124,7 +122,13 @@ class AliOssV4SignUtils {
       headersToSign['x-oss-security-token'] = securityToken;
     }
 
-    // 4. 构建规范请求组件
+    // 4. 归一化额外头（统一小写、去空白并去重），与 signatureUri 保持一致
+    final Set<String> normalizedAdditionalHeaders = additionalHeaders
+        .map((String header) => header.trim().toLowerCase())
+        .where((String header) => header.isNotEmpty)
+        .toSet();
+
+    // 5. 构建规范请求组件
     final String canonicalUri = _buildCanonicalUri(
       bucket,
       key,
@@ -132,11 +136,11 @@ class AliOssV4SignUtils {
     final String canonicalQuery = _buildCanonicalQuery(uri);
     final String canonicalHeaders = _buildCanonicalHeaders(
       headersToSign,
-      additionalHeaders,
+      normalizedAdditionalHeaders,
     );
 
-    // 5. 处理额外头部
-    final List<String> addHeaders = additionalHeaders
+    // 6. 处理额外头部
+    final List<String> addHeaders = normalizedAdditionalHeaders
         .where((String e) => !_isDefaultSignHeader(e))
         .toList()
       ..sort();
@@ -245,8 +249,25 @@ class AliOssV4SignUtils {
     String? securityToken,
     DateTime? dateTime,
   }) {
-    // 创建headers的副本, 避免修改原始map
-    final Map<String, dynamic> result = <String, dynamic>{...headers};
+    // 大小写不敏感移除托管头，避免 Date/date、Host/host、Authorization 等重复键
+    const Set<String> managedLowerKeys = <String>{
+      'x-oss-date',
+      'host',
+      'x-oss-content-sha256',
+      'date',
+      'authorization',
+    };
+    final Map<String, dynamic> result = <String, dynamic>{};
+    headers.forEach((String k, dynamic v) {
+      final String lower = k.toLowerCase();
+      if (managedLowerKeys.contains(lower)) {
+        return;
+      }
+      if (securityToken != null && lower == 'x-oss-security-token') {
+        return;
+      }
+      result[k] = v;
+    });
 
     // 1. 处理时间相关参数
     final DateTime now = (dateTime ?? DateTime.now()).toUtc();
@@ -305,11 +326,12 @@ class AliOssV4SignUtils {
     return components.join(',');
   }
 
-  /// 判断是否默认签名头
+  /// 判断是否默认签名头（大小写不敏感）
   static bool _isDefaultSignHeader(String header) {
-    return header.startsWith(_ossHeaderPrefix) ||
-        header == 'content-type' ||
-        header == 'content-md5';
+    final String lower = header.toLowerCase();
+    return lower.startsWith(_ossHeaderPrefix) ||
+        lower == 'content-type' ||
+        lower == 'content-md5';
   }
 
   /// 构建规范URI
@@ -334,7 +356,9 @@ class AliOssV4SignUtils {
       throw ArgumentError('bucket 不能为空');
     }
 
-    final String resourcePath = isForSignedUrl ? '/$key' : '/$bucket/$key';
+    final String normalizedKey = OSSUtils.normalizeObjectKey(key);
+    final String resourcePath =
+        isForSignedUrl ? '/$normalizedKey' : '/$bucket/$normalizedKey';
     return _ossUriEncode(resourcePath, encodeSlash: false);
   }
 
@@ -634,7 +658,8 @@ class AliOssV4SignUtils {
     if (bucket.isEmpty) {
       throw ArgumentError('bucket 不能为空');
     }
-    if (key.isEmpty) {
+    final String normalizedKey = OSSUtils.normalizeObjectKey(key);
+    if (normalizedKey.isEmpty) {
       throw ArgumentError('key 不能为空');
     }
     if (method.isEmpty) {
@@ -655,11 +680,15 @@ class AliOssV4SignUtils {
     // 3. 构建基础URL
     // 根据是否启用CNAME选择不同的域名构造方式
     final String host = cname ? endpoint : '$bucket.$endpoint';
-    final String encodedObjectPath = _ossUriEncode('/$key', encodeSlash: false);
+    final String encodedObjectPath =
+        _ossUriEncode('/$normalizedKey', encodeSlash: false);
 
-    final String canonicalUri = _buildCanonicalUri(bucket, key);
+    final String canonicalUri = _buildCanonicalUri(bucket, normalizedKey);
 
-    final Map<String, dynamic> headersToSign = <String, dynamic>{...?headers};
+    final Map<String, dynamic> headersToSign = <String, dynamic>{};
+    headers?.forEach((String k, dynamic v) {
+      headersToSign[k.toLowerCase()] = v;
+    });
     headersToSign['host'] = host;
 
     // 6. 构建查询参数
@@ -683,7 +712,8 @@ class AliOssV4SignUtils {
 
     final Set<String> normalizedAdditionalHeaders =
         (additionalHeaders ?? <String>{'host'})
-            .map((String header) => header.toLowerCase())
+            .map((String header) => header.trim().toLowerCase())
+            .where((String header) => header.isNotEmpty)
             .toSet();
     final List<String> addHeaders = normalizedAdditionalHeaders
         .where((String e) => !_isDefaultSignHeader(e))

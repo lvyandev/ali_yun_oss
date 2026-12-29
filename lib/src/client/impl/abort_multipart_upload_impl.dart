@@ -57,14 +57,13 @@ mixin AbortMultipartUploadImpl on IOSSService {
       requestKey,
       params?.cancelToken,
       (CancelToken cancelToken) async {
-        // 准备查询参数
-        final Map<String, dynamic> queryParams = <String, dynamic>{
-          'uploadId': uploadId,
-        };
-
-        // 更新请求参数
+        // 更新请求参数（合并调用方自定义查询参数）
         final OSSRequestParams updatedParams =
             params ?? const OSSRequestParams();
+        final Map<String, dynamic> queryParams = <String, dynamic>{
+          ...?updatedParams.queryParameters,
+          'uploadId': uploadId,
+        };
         final OSSRequestParams paramsWithQuery = updatedParams.copyWith(
           queryParameters: queryParams,
         );
@@ -96,15 +95,30 @@ mixin AbortMultipartUploadImpl on IOSSService {
           receiveTimeout: const Duration(seconds: 30),
         );
 
-        final Response<dynamic> response =
-            await client.requestHandler.sendRequest(
-          uri: uri,
-          method: 'DELETE',
-          options: requestOptions,
-          cancelToken: cancelToken,
-        );
+        try {
+          final Response<dynamic> response =
+              await client.requestHandler.sendRequest(
+            uri: uri,
+            method: 'DELETE',
+            options: requestOptions,
+            cancelToken: cancelToken,
+          );
 
-        return response;
+          return response;
+        } catch (e, stackTrace) {
+          if (e is OSSException) {
+            rethrow;
+          }
+          Error.throwWithStackTrace(
+            OSSException.fromError(
+              e,
+              message:
+                  '终止分片上传失败: ${e is DioException ? (e.message ?? e) : e}',
+              type: OSSErrorType.abortMultipartFailed,
+            ),
+            stackTrace,
+          );
+        }
       },
     );
   }

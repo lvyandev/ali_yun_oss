@@ -21,7 +21,6 @@ void main() {
             endpoint: 'oss.invalid',
             region: 'test-region',
             dio: dio,
-            enableLogInterceptor: false,
           ),
         );
         final Uint8List bytes = Uint8List.fromList(<int>[1, 2, 3]);

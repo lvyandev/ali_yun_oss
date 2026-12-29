@@ -2,6 +2,12 @@
 
 [English](CHANGELOG.md) | [中文](CHANGELOG_zh.md)
 
+## 1.5.1 - 2026-12-29
+
+- **V1 & V4 signing fixes**: Properly decode segment characters (`+`, `#`, `?`, `&`, `=`, `%`), unconditionally prepend `/$bucket`, omit empty `CanonicalizedOSSHeaders` newline, normalize V4 `additionalHeaders` casing & leading `/` across all signing/URL builders, and deduplicate `Date`/`Authorization`/`x-oss-*` headers case-insensitively.
+- **Cancellation, multipart & lifecycle hardening**: Track per-request `CancelToken` sets per `fileKey` and bind `getObjectStream` cancellation to stream completion; allow `< 100KB` single-part multipart uploads, abort sibling parts on first failure, emit spec-compliant `CompleteMultipartUpload` XML (`<PartNumber>` + `<ETag>` only), and merge caller `queryParameters` across multipart APIs.
+- **STS, error mapping & logging security**: Preserve dynamic STS providers in `OSSConfig.copyWith()`, avoid closing borrowed `Dio` adapters on `dispose(force: true)`, unify `OSSException.fromDioException` error wrapping & `getObjectMeta` 404 vs parse-error handling, default `enableLogInterceptor = false`, and redact presigned query secrets in error logs.
+
 ## 1.5.0 - 2026-12-24
 
 - **Web/WASM cross-platform support**: Isolate `dart:io` behind conditional exports (`io_shim_io.dart` default / `if (dart.library.js_interop) io_shim_stub.dart`) and replace `HttpDate.format` with pure Dart `DateFormatter.formatHttpDate`.

@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:dart_aliyun_oss/src/platform/io_shim.dart';
 import 'package:dart_aliyun_oss/src/utils/oss_log_interceptor.dart';
 import 'package:dart_aliyun_oss/src/utils/xml_utils.dart';
@@ -95,12 +97,19 @@ class OSSException implements Exception {
     String? message,
     OSSErrorType defaultType = OSSErrorType.network,
   }) {
-    // 尝试从响应中提取 OSS 错误码
+    // 尝试从响应中提取 OSS 错误码（同时支持字符串与 UTF-8 字节响应体）
     String? ossErrorCode;
-    if (error.response?.data is String) {
-      ossErrorCode = OSSXmlUtils.extractErrorCode(
-        error.response!.data as String,
-      );
+    final dynamic responseData = error.response?.data;
+    if (responseData is String) {
+      ossErrorCode = OSSXmlUtils.extractErrorCode(responseData);
+    } else if (responseData is List<int> && responseData.isNotEmpty) {
+      try {
+        ossErrorCode = OSSXmlUtils.extractErrorCode(
+          utf8.decode(responseData, allowMalformed: true),
+        );
+      } catch (_) {
+        // 忽略无法按文本解码的二进制响应体
+      }
     }
 
     // 确定错误类型
@@ -160,7 +169,11 @@ class OSSException implements Exception {
 
     // 如果是 DioException,使用专用的工厂方法
     if (error is DioException) {
-      return OSSException.fromDioException(error, message: message);
+      return OSSException.fromDioException(
+        error,
+        message: message,
+        defaultType: type == OSSErrorType.unknown ? OSSErrorType.network : type,
+      );
     }
 
     // 根据异常类型确定错误类型
@@ -241,7 +254,7 @@ class OSSException implements Exception {
       }
       sb.write(')');
     }
-    sb.write(': $message');
+    sb.write(': ${OSSLogInterceptor.sanitizeText(message)}');
     if (requestOptions != null) {
       final Uri? safeUri = requestOptions?.uri != null
           ? OSSLogInterceptor.sanitizeUri(requestOptions!.uri)

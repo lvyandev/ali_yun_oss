@@ -114,14 +114,18 @@ class AliOssV1SignUtils {
     int? expires,
   }) {
     // 1. 处理时间参数
-    final DateTime now = dateTime ?? DateTime.now().toUtc();
+    final DateTime now = (dateTime ?? DateTime.now()).toUtc();
     final String date = DateFormatter.formatHttpDate(now);
 
-    // 处理安全令牌
+    // 处理安全令牌（大小写不敏感去重）
     final Map<String, dynamic> headers = <String, dynamic>{
       ...ossHeaders ?? <String, dynamic>{},
     };
     if (securityToken != null) {
+      headers.removeWhere(
+        (String k, dynamic _) =>
+            k.toLowerCase() == '${_ossHeaderPrefix}security-token',
+      );
       headers['${_ossHeaderPrefix}security-token'] = securityToken;
     }
 
@@ -149,7 +153,7 @@ class AliOssV1SignUtils {
       contentMd5 ?? '',
       contentType ?? '',
       dateOrExpires,
-      canonicalizedHeaders,
+      if (canonicalizedHeaders.isNotEmpty) canonicalizedHeaders,
       canonicalizedResource,
     ].join('\n');
 
@@ -220,29 +224,35 @@ class AliOssV1SignUtils {
     String? securityToken,
     DateTime? dateTime,
   }) {
-    // 若有 header,从 header 中提取 x-oss-* 头并移除
+    // 大小写不敏感提取 x-oss-* 与托管头，防止 Date/date、Authorization 等重复或被覆盖
     final Map<String, dynamic> ossHeaders = <String, dynamic>{};
-    final Map<String, dynamic> resultHeaders = <String, dynamic>{
-      ...headers ?? <String, dynamic>{},
-    };
+    final Map<String, dynamic> resultHeaders = <String, dynamic>{};
+    String? effectiveContentType = contentType;
+    String? effectiveContentMd5 = contentMd5;
 
-    if (resultHeaders.isNotEmpty) {
-      final List<String> keysToRemove = <String>[];
-      resultHeaders.forEach((String key, dynamic value) {
+    if (headers != null && headers.isNotEmpty) {
+      headers.forEach((String key, dynamic value) {
         final String lowerKey = key.toLowerCase();
         if (lowerKey.startsWith(_ossHeaderPrefix)) {
           ossHeaders[lowerKey] = value;
-          keysToRemove.add(key);
+        } else if (lowerKey == 'date' || lowerKey == 'authorization') {
+          // 由签名流程统一生成，忽略外部大小写异构头
+        } else if (lowerKey == 'content-type') {
+          effectiveContentType ??= value?.toString();
+        } else if (lowerKey == 'content-md5') {
+          effectiveContentMd5 ??= value?.toString();
+        } else if (lowerKey == 'content-length') {
+          if (contentLength == null) {
+            resultHeaders[key] = value;
+          }
+        } else {
+          resultHeaders[key] = value;
         }
       });
-
-      for (final String key in keysToRemove) {
-        resultHeaders.remove(key);
-      }
     }
 
     // 处理时间参数
-    final DateTime now = dateTime ?? DateTime.now().toUtc();
+    final DateTime now = (dateTime ?? DateTime.now()).toUtc();
     final String date = DateFormatter.formatHttpDate(now);
 
     // 添加安全令牌到OSS头部（如果有）
@@ -258,20 +268,21 @@ class AliOssV1SignUtils {
       uri: uri,
       bucket: bucket,
       ossHeaders: ossHeaders,
-      contentType: contentType,
-      contentMd5: contentMd5,
+      contentType: effectiveContentType,
+      contentMd5: effectiveContentMd5,
       securityToken: securityToken,
       dateTime: now,
     );
 
-    // 组装最终请求头
+    // 组装最终请求头：托管头后置，确保签名结果不被原始头覆盖且无大小写重复键
     final Map<String, dynamic> finalHeaders = <String, dynamic>{
+      ...resultHeaders,
       ...ossHeaders,
-      if (contentType != null) 'content-type': contentType,
+      if (effectiveContentType != null) 'content-type': effectiveContentType,
+      if (effectiveContentMd5 != null) 'content-md5': effectiveContentMd5,
       if (contentLength != null) 'content-length': contentLength,
       'Date': date,
       'Authorization': sign,
-      ...resultHeaders,
     };
 
     return finalHeaders;
@@ -283,7 +294,7 @@ class AliOssV1SignUtils {
   /// 多个头部之间使用换行符分隔。
   ///
   /// 处理流程：
-  /// 1. 过滤出所有以 x-oss- 开头的头部
+  /// 1. 过滤出所有以 x-oss- 开头的头部并按小写键去重
   /// 2. 将头部名转换为小写,并对值进行去除首尾空格处理
   /// 3. 按照头部名的字典序排序
   /// 4. 将排序后的头部以 `key:value` 格式拼接,并用换行符分隔
@@ -297,32 +308,31 @@ class AliOssV1SignUtils {
       return '';
     }
 
-    final List<MapEntry<String, String>> entries = headers.entries
-        .where(
-          (MapEntry<String, dynamic> entry) =>
-              entry.key.toLowerCase().startsWith(_ossHeaderPrefix),
-        )
-        .map(
-          (MapEntry<String, dynamic> entry) => MapEntry<String, String>(
-            entry.key.toLowerCase(),
-            (entry.value?.toString() ?? '').trim(),
-          ),
-        )
-        .toList()
-      ..sort(
-        (MapEntry<String, String> a, MapEntry<String, String> b) =>
-            a.key.compareTo(b.key),
-      );
-
-    final StringBuffer buffer = StringBuffer();
-    for (int i = 0; i < entries.length; i++) {
-      if (i > 0) {
-        buffer.write('\n');
+    final Map<String, String> normalized = <String, String>{};
+    headers.forEach((String key, dynamic value) {
+      final String lowerKey = key.toLowerCase();
+      if (!lowerKey.startsWith(_ossHeaderPrefix) || value == null) {
+        return;
       }
-      buffer.write('${entries[i].key}:${entries[i].value}');
+      normalized[lowerKey] = value.toString().trim();
+    });
+
+    if (normalized.isEmpty) {
+      return '';
     }
 
-    return buffer.toString();
+    final List<String> sortedKeys = normalized.keys.toList()..sort();
+    return sortedKeys
+        .map((String key) => '$key:${normalized[key]}')
+        .join('\n');
+  }
+
+  static String _decodePathSegment(String segment) {
+    try {
+      return Uri.decodeComponent(segment);
+    } on ArgumentError {
+      return segment;
+    }
   }
 
   /// 构建规范化的资源路径字符串
@@ -331,9 +341,9 @@ class AliOssV1SignUtils {
   /// 格式为: `/bucket/object?param1=value1&param2=value2`
   ///
   /// 处理流程：
-  /// 1. 组合存储空间名称和对象路径
-  /// 2. 仅保留 OSS V1 规范要求签名的子资源查询参数
-  /// 3. 对生成的路径进行 URL 解码,确保特殊字符正确处理
+  /// 1. 按段解码路径（使用 `Uri.decodeComponent` 确保 `+`/`#`/`?`/`&`/`=`/`%` 正确还原）
+  /// 2. 始终无条件前置 `/$bucket`（即使对象键本身以 `$bucket/...` 开头）
+  /// 3. 仅保留 OSS V1 规范要求签名的子资源查询参数
   ///
   /// 参数：
   /// - [uri] 请求的完整URI,包含路径和查询参数
@@ -341,11 +351,12 @@ class AliOssV1SignUtils {
   ///
   /// 返回规范化的资源路径字符串
   static String _buildCanonicalizedResource(Uri uri, String bucket) {
-    // 检查 uri.path 是否已经包含 bucket 名称
-    final String path = uri.path;
-    final String resource =
-        path.startsWith('/$bucket/') ? path : '/$bucket$path';
-    final String decodedResource = Uri.decodeFull(resource);
+    final String rawPath = uri.path.isEmpty
+        ? '/'
+        : (uri.path.startsWith('/') ? uri.path : '/${uri.path}');
+    final String decodedPath =
+        rawPath.split('/').map(_decodePathSegment).join('/');
+    final String decodedResource = '/$bucket$decodedPath';
 
     // Header 签名同样需要过滤 query；普通业务 query 会出现在实际 URL，
     // 但不属于 V1 CanonicalizedResource 的签名子资源。
@@ -482,19 +493,20 @@ class AliOssV1SignUtils {
     Map<String, String>? queryParameters,
   }) {
     // 1. 处理时间参数
-    final DateTime now = dateTime ?? DateTime.now().toUtc();
+    final DateTime now = (dateTime ?? DateTime.now()).toUtc();
     final int expiresTimestamp = (now.millisecondsSinceEpoch ~/ 1000) + expires;
+    final String normalizedKey = OSSUtils.normalizeObjectKey(key);
 
     // 2. 构建基础URL
     // 根据是否启用CNAME选择不同的域名构造方式
     final String host = cname ? endpoint : '$bucket.$endpoint';
     final String encodedPath = OSSUtils.ossUriEncode(
-      '/$key',
+      '/$normalizedKey',
       encodeSlash: false,
     );
 
     // URL 签名的 query 同时用于最终 URL 和 CanonicalizedResource。
-    // 先收集可参与签名的用户参数、STS token 和 x-oss-* 参数，再计算签名。
+    // 自定义 x-oss-* HTTP 头应进入 CanonicalizedOSSHeaders，不污染 URL query。
     final Map<String, String> queryParams = <String, String>{};
     if (queryParameters != null && queryParameters.isNotEmpty) {
       _validateCustomQueryParameters(queryParameters);
@@ -503,28 +515,47 @@ class AliOssV1SignUtils {
     if (securityToken != null) {
       queryParams['security-token'] = securityToken;
     }
+
+    String? effectiveContentType = contentType;
+    String? effectiveContentMd5 = contentMd5;
+    final Map<String, dynamic> filteredOssHeaders = <String, dynamic>{};
     if (ossHeaders != null && ossHeaders.isNotEmpty) {
-      ossHeaders.forEach((String key, dynamic value) {
-        final String lowerKey = key.toLowerCase();
-        if (lowerKey.startsWith(_ossHeaderPrefix)) {
-          queryParams[lowerKey] = value.toString();
+      ossHeaders.forEach((String headerKey, dynamic value) {
+        if (value == null) {
+          return;
+        }
+        final String lowerKey = headerKey.toLowerCase();
+        if (lowerKey == 'content-type') {
+          effectiveContentType ??= value.toString();
+        } else if (lowerKey == 'content-md5') {
+          effectiveContentMd5 ??= value.toString();
+        } else if (lowerKey.startsWith(_ossHeaderPrefix)) {
+          if (securityToken != null &&
+              lowerKey == '${_ossHeaderPrefix}security-token') {
+            return;
+          }
+          filteredOssHeaders[lowerKey] = value;
         }
       });
     }
 
+    final String canonicalizedHeaders =
+        _buildCanonicalizedHeaders(filteredOssHeaders);
+
     // 3. 构建规范资源路径。部分 OSS 子资源 query 必须参与 V1 URL 签名。
     final String canonicalizedResource = _buildCanonicalizedResourceForUrl(
       bucket: bucket,
-      key: key,
+      key: normalizedKey,
       queryParameters: queryParams,
     );
 
     // 4. 构建待签名字符串
     final String stringToSign = <String>[
       method.toUpperCase(),
-      contentMd5 ?? '',
-      contentType ?? '',
+      effectiveContentMd5 ?? '',
+      effectiveContentType ?? '',
       expiresTimestamp.toString(),
+      if (canonicalizedHeaders.isNotEmpty) canonicalizedHeaders,
       canonicalizedResource,
     ].join('\n');
 

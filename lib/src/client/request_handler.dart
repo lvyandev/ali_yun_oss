@@ -37,6 +37,11 @@ class OSSRequestHandler {
     _dio.close(force: force);
   }
 
+  /// 显式释放由内部创建的请求取消令牌（用于流式响应等延后结束的请求）。
+  void releaseToken(String requestKey, CancelToken token) {
+    _requestManager.removeToken(requestKey, token);
+  }
+
   /// 封装请求执行逻辑,处理 CancelToken 和资源清理
   ///
   /// 该方法提供了一个统一的框架来执行 OSS 请求,包括：
@@ -48,34 +53,39 @@ class OSSRequestHandler {
   /// - [requestKey] 请求的唯一标识符,用于管理取消令牌,通常是文件键或其他唯一标识
   /// - [cancelToken] 可选的外部提供的取消令牌,如果为 null,将创建新的令牌
   /// - [requestExecutor] 实际执行请求的函数,接收一个 CancelToken 并返回 `Future<T>`
+  /// - [releaseTokenOnReturn] 请求返回时是否立即移除内部创建的令牌（默认 true）；
+  ///   流式下载等需要在响应体消费结束后再释放令牌的场景应设为 false，并调用 [releaseToken]
   ///
   /// 返回一个 `Future<T>`,其中 T 是请求执行器返回的类型
   ///
   /// 异常处理：
   /// - 所有异常都会被记录并重新抛出,以便调用者可以处理
-  /// - 无论请求成功还是失败,都会清理相关的取消令牌
+  /// - 无论请求成功还是失败,都会按生命周期正确清理该次请求的取消令牌
   Future<T> executeRequest<T>(
     String requestKey,
     CancelToken? cancelToken,
-    Future<T> Function(CancelToken cancelToken) requestExecutor,
-  ) async {
+    Future<T> Function(CancelToken cancelToken) requestExecutor, {
+    bool releaseTokenOnReturn = true,
+  }) async {
     // 验证请求键
     if (requestKey.isEmpty) {
       throw ArgumentError('请求键不能为空');
     }
 
-    // 获取或创建取消令牌
+    // 获取或创建本次请求专属的取消令牌
     final CancelToken effectiveToken =
         cancelToken ?? _requestManager.getToken(requestKey);
 
     // 记录请求开始
     log('OSS 请求开始: $requestKey');
     final Stopwatch stopwatch = Stopwatch()..start();
+    bool completedNormally = false;
 
     try {
       // 使用 try-catch 块包裹实际的请求执行
       try {
         final T result = await requestExecutor(effectiveToken);
+        completedNormally = true;
         // 记录成功完成的请求
         log('OSS 请求成功: $requestKey (耗时: ${stopwatch.elapsedMilliseconds}ms)');
         return result;
@@ -91,10 +101,10 @@ class OSSRequestHandler {
         rethrow;
       }
     } finally {
-      // 无论成功还是失败,都确保移除 CancelToken
-      if (cancelToken == null) {
-        // 只清理内部创建的令牌
-        _requestManager.removeToken(requestKey);
+      // 仅移除本次请求对应的内部令牌，不影响同键下的其他并发请求；
+      // 若调用方延后释放令牌（如流式下载），仅在请求失败时兜底立即清理。
+      if (cancelToken == null && (releaseTokenOnReturn || !completedNormally)) {
+        _requestManager.removeToken(requestKey, effectiveToken);
       }
       stopwatch.stop();
     }

@@ -113,7 +113,6 @@ void main() {
         endpoint: 'oss-cn-hangzhou.aliyuncs.com',
         region: 'cn-hangzhou',
         dio: sharedDio,
-        enableLogInterceptor: false,
       ),
     );
     expect(identical(OSSClient.instance, second), isTrue);
@@ -140,7 +139,6 @@ void main() {
           endpoint: 'oss-cn-hangzhou.aliyuncs.com',
           region: 'cn-hangzhou',
           dio: sharedDio,
-          enableLogInterceptor: false,
           maxConcurrency: 2,
         ),
       );

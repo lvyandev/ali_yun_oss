@@ -61,8 +61,11 @@ mixin ListMultipartUploadsImpl on IOSSService {
           );
         }
 
-        // 定义操作特定查询参数
+        // 更新请求参数（合并调用方自定义查询参数）
+        final OSSRequestParams updatedParams =
+            params ?? const OSSRequestParams();
         final Map<String, dynamic> operationQuery = <String, dynamic>{
+          ...?updatedParams.queryParameters,
           'uploads': '', // 必须参数
           if (delimiter?.isNotEmpty ?? false) 'delimiter': delimiter!,
           if (encodingType?.isNotEmpty ?? false) 'encoding-type': encodingType!,
@@ -72,10 +75,6 @@ mixin ListMultipartUploadsImpl on IOSSService {
           if (uploadIdMarker?.isNotEmpty ?? false)
             'upload-id-marker': uploadIdMarker!,
         };
-
-        // 更新请求参数
-        final OSSRequestParams updatedParams =
-            params ?? const OSSRequestParams();
         final OSSRequestParams paramsWithQuery = updatedParams.copyWith(
           queryParameters: operationQuery,
         );
@@ -106,32 +105,46 @@ mixin ListMultipartUploadsImpl on IOSSService {
           responseType: ResponseType.plain, // 期望接收 XML 字符串
         );
 
-        // 发送 GET 请求
-        final Response<dynamic> response =
-            await client.requestHandler.sendRequest(
-          uri: uri,
-          method: 'GET',
-          options: requestOptions,
-          cancelToken: cancelToken,
-          onReceiveProgress: params?.onReceiveProgress,
-          onSendProgress: params?.onSendProgress,
-        );
+        try {
+          // 发送 GET 请求
+          final Response<dynamic> response =
+              await client.requestHandler.sendRequest(
+            uri: uri,
+            method: 'GET',
+            options: requestOptions,
+            cancelToken: cancelToken,
+            onReceiveProgress: params?.onReceiveProgress,
+            onSendProgress: params?.onSendProgress,
+          );
 
-        // 解析 XML 响应体
-        final ListMultipartUploadsResult result =
-            ListMultipartUploadsResult.fromXmlString(response.data as String);
+          // 解析 XML 响应体
+          final ListMultipartUploadsResult result =
+              ListMultipartUploadsResult.fromXmlString(response.data as String);
 
-        // 返回包含解析结果的新 Response 对象
-        return Response<ListMultipartUploadsResult>(
-          data: result,
-          headers: response.headers,
-          requestOptions: response.requestOptions,
-          statusCode: response.statusCode,
-          statusMessage: response.statusMessage,
-          isRedirect: response.isRedirect,
-          redirects: response.redirects,
-          extra: response.extra,
-        );
+          // 返回包含解析结果的新 Response 对象
+          return Response<ListMultipartUploadsResult>(
+            data: result,
+            headers: response.headers,
+            requestOptions: response.requestOptions,
+            statusCode: response.statusCode,
+            statusMessage: response.statusMessage,
+            isRedirect: response.isRedirect,
+            redirects: response.redirects,
+            extra: response.extra,
+          );
+        } catch (e, stackTrace) {
+          if (e is OSSException) {
+            rethrow;
+          }
+          Error.throwWithStackTrace(
+            OSSException.fromError(
+              e,
+              message:
+                  '列出分片上传事件失败: ${e is DioException ? (e.message ?? e) : e}',
+            ),
+            stackTrace,
+          );
+        }
       },
     );
   }

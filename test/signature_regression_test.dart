@@ -22,7 +22,6 @@ void main() {
           bucketName: bucket,
           endpoint: endpoint,
           region: region,
-          enableLogInterceptor: false,
         ),
       );
 
@@ -304,7 +303,6 @@ void main() {
           '',
           'application/octet-stream',
           'Fri, 05 Jun 2026 12:30:40 GMT',
-          '',
           '/$bucket/example.txt?uploadId=upload-1',
         ].join('\n'),
       );

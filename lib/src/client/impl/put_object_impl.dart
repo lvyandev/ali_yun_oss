@@ -151,11 +151,9 @@ mixin PutObjectImpl on IOSSService {
           rethrow;
         }
         Error.throwWithStackTrace(
-          OSSException(
-            type:
-                e is DioException ? OSSErrorType.network : OSSErrorType.unknown,
-            message: '上传失败: $e',
-            originalError: e,
+          OSSException.fromError(
+            e,
+            message: '上传失败: ${e is DioException ? (e.message ?? e) : e}',
           ),
           stackTrace,
         );
@@ -277,11 +275,9 @@ mixin PutObjectImpl on IOSSService {
           rethrow;
         }
         Error.throwWithStackTrace(
-          OSSException(
-            type:
-                e is DioException ? OSSErrorType.network : OSSErrorType.unknown,
-            message: '上传失败: $e',
-            originalError: e,
+          OSSException.fromError(
+            e,
+            message: '上传失败: ${e is DioException ? (e.message ?? e) : e}',
           ),
           stackTrace,
         );

@@ -75,17 +75,30 @@ mixin DeleteObjectImpl on IOSSService {
         responseType: ResponseType.bytes,
       );
 
-      final Response<dynamic> response =
-          await client.requestHandler.sendRequest(
-        uri: uri,
-        method: 'DELETE',
-        options: requestOptions,
-        cancelToken: cancelToken,
-        onReceiveProgress: params?.onReceiveProgress,
-        onSendProgress: params?.onSendProgress,
-      );
+      try {
+        final Response<dynamic> response =
+            await client.requestHandler.sendRequest(
+          uri: uri,
+          method: 'DELETE',
+          options: requestOptions,
+          cancelToken: cancelToken,
+          onReceiveProgress: params?.onReceiveProgress,
+          onSendProgress: params?.onSendProgress,
+        );
 
-      return response;
+        return response;
+      } catch (e, stackTrace) {
+        if (e is OSSException) {
+          rethrow;
+        }
+        Error.throwWithStackTrace(
+          OSSException.fromError(
+            e,
+            message: '删除对象失败: ${e is DioException ? (e.message ?? e) : e}',
+          ),
+          stackTrace,
+        );
+      }
     });
   }
 }

@@ -74,15 +74,14 @@ mixin CompleteMultipartUploadImpl on IOSSService {
       requestKey,
       params?.cancelToken,
       (CancelToken cancelToken) async {
-        // 准备查询参数
+        // 更新请求参数（合并调用方自定义查询参数）
+        final OSSRequestParams updatedParams =
+            params ?? const OSSRequestParams();
         final Map<String, dynamic> queryParams = <String, dynamic>{
+          ...?updatedParams.queryParameters,
           'uploadId': uploadId,
           if (encodingType != null) 'encoding-type': encodingType,
         };
-
-        // 更新请求参数
-        final OSSRequestParams updatedParams =
-            params ?? const OSSRequestParams();
         final OSSRequestParams paramsWithQuery = updatedParams.copyWith(
           queryParameters: queryParams,
         );
@@ -98,12 +97,12 @@ mixin CompleteMultipartUploadImpl on IOSSService {
         // <CompleteMultipartUpload> 开闭标签
         // 每个分片信息的估算长度
 
-        // 创建 StringBuffer
+        // 创建 StringBuffer（按 OSS 规范仅输出 <PartNumber> 和 <ETag>）
         final StringBuffer xmlBuffer = StringBuffer();
         xmlBuffer.writeln('<?xml version="1.0" encoding="UTF-8"?>');
         xmlBuffer.writeln('<CompleteMultipartUpload>');
         for (final PartInfo part in parts) {
-          xmlBuffer.writeln(part.toXmlFragment());
+          xmlBuffer.writeln(part.toCompleteXmlFragment());
         }
         xmlBuffer.writeln('</CompleteMultipartUpload>');
         final String xmlBody = xmlBuffer.toString();
@@ -162,15 +161,19 @@ mixin CompleteMultipartUploadImpl on IOSSService {
             redirects: response.redirects,
             extra: response.extra,
           );
-        } catch (e) {
-          if (e is DioException) {
-            throw OSSException(
-              type: OSSErrorType.network,
-              message: '完成分片上传请求失败: ${e.message}',
-              originalError: e,
-            );
+        } catch (e, stackTrace) {
+          if (e is OSSException) {
+            rethrow;
           }
-          rethrow;
+          Error.throwWithStackTrace(
+            OSSException.fromError(
+              e,
+              message:
+                  '完成分片上传请求失败: ${e is DioException ? (e.message ?? e) : e}',
+              type: OSSErrorType.completeMultipartFailed,
+            ),
+            stackTrace,
+          );
         }
       },
     );

@@ -25,6 +25,18 @@ class OSSUtils {
   /// 私有构造函数,防止实例化
   OSSUtils._();
 
+  /// 规范化 OSS 对象键，剥离意外的前导 `/`。
+  ///
+  /// 阿里云 OSS 对象键不应以 `/` 开头；调用方在 `getObject`、`signedUrl` 或
+  /// `buildOssUri` 中误传前导 `/` 时，统一归一化以避免请求路径与规范 URI 不一致。
+  static String normalizeObjectKey(String key) {
+    String normalized = key;
+    while (normalized.startsWith('/')) {
+      normalized = normalized.substring(1);
+    }
+    return normalized;
+  }
+
   /// 阿里云 OSS 官方 UriEncode。
   ///
   /// OSS V4 签名要求比 Dart [Uri] 默认编码更严格：只有 `A-Z`、`a-z`、

@@ -1,6 +1,7 @@
 import 'package:dart_aliyun_oss/src/client/client.dart';
 import 'package:dart_aliyun_oss/src/interfaces/service.dart';
 import 'package:dart_aliyun_oss/src/strategy/strategy.dart';
+import 'package:dart_aliyun_oss/src/utils/utils.dart';
 
 /// SignedUrlImpl 是阿里云 OSS 签名 URL 生成操作的实现
 ///
@@ -89,8 +90,9 @@ mixin SignedUrlImpl on IOSSService {
     bool isV1Signature = true,
     Map<String, String>? queryParameters,
   }) {
-    // 验证必要参数
-    if (fileKey.isEmpty) {
+    // 验证并规范化必要参数
+    final String normalizedKey = OSSUtils.normalizeObjectKey(fileKey);
+    if (normalizedKey.isEmpty) {
       throw ArgumentError('fileKey 不能为空');
     }
     if (method.isEmpty) {
@@ -118,7 +120,7 @@ mixin SignedUrlImpl on IOSSService {
         endpoint: endpoint,
         method: method,
         bucket: bucket,
-        key: fileKey,
+        key: normalizedKey,
         expires: expires,
         cname: cname,
         ossHeaders: headers,
@@ -142,7 +144,7 @@ mixin SignedUrlImpl on IOSSService {
         region: region,
         method: method,
         bucket: bucket,
-        key: fileKey,
+        key: normalizedKey,
         expires: expires,
         cname: cname,
         headers: headers,

@@ -78,18 +78,17 @@ mixin ListPartsImpl on IOSSService {
       params?.cancelToken,
       (CancelToken cancelToken) async {
         try {
-          // 准备查询参数
+          // 更新请求参数（合并调用方自定义查询参数）
+          final OSSRequestParams updatedParams =
+              params ?? const OSSRequestParams();
           final Map<String, dynamic> operationQuery = <String, dynamic>{
+            ...?updatedParams.queryParameters,
             'uploadId': uploadId,
             if (encodingType != null) 'encoding-type': encodingType,
             if (maxParts != null) 'max-parts': maxParts,
             if (partNumberMarker != null)
               'part-number-marker': partNumberMarker,
           };
-
-          // 更新请求参数
-          final OSSRequestParams updatedParams =
-              params ?? const OSSRequestParams();
           final OSSRequestParams paramsWithQuery = updatedParams.copyWith(
             queryParameters: operationQuery,
           );
@@ -145,14 +144,17 @@ mixin ListPartsImpl on IOSSService {
               originalError: e,
             );
           }
-        } catch (e) {
+        } catch (e, stackTrace) {
           if (e is OSSException) {
             rethrow;
           }
-          throw OSSException(
-            type: OSSErrorType.unknown,
-            message: '列出分片失败: ${e.toString()}',
-            originalError: e,
+          Error.throwWithStackTrace(
+            OSSException.fromError(
+              e,
+              message:
+                  '列出分片失败: ${e is DioException ? (e.message ?? e) : e}',
+            ),
+            stackTrace,
           );
         }
       },

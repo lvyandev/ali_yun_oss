@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:dart_aliyun_oss/src/client/client.dart';
 import 'package:dart_aliyun_oss/src/exceptions/exceptions.dart';
 import 'package:dart_aliyun_oss/src/interfaces/service.dart';
 import 'package:dart_aliyun_oss/src/models/models.dart';
+import 'package:dart_aliyun_oss/src/utils/utils.dart';
 import 'package:dio/dio.dart';
 
 /// GetObjectImpl 是阿里云 OSS 获取对象操作的实现
@@ -37,8 +40,9 @@ mixin GetObjectImpl on IOSSService {
     String fileKey, {
     OSSRequestParams? params,
   }) async {
+    final String normalizedKey = OSSUtils.normalizeObjectKey(fileKey);
     // 参数验证
-    if (fileKey.isEmpty) {
+    if (normalizedKey.isEmpty) {
       throw const OSSException(
         type: OSSErrorType.invalidArgument,
         message: 'File key 不能为空',
@@ -55,7 +59,7 @@ mixin GetObjectImpl on IOSSService {
 
       final Uri uri = client.buildOssUri(
         bucket: updatedParams.bucketName,
-        fileKey: fileKey,
+        fileKey: normalizedKey,
         queryParameters: updatedParams.queryParameters,
       );
 
@@ -68,7 +72,7 @@ mixin GetObjectImpl on IOSSService {
       // Access private method via the casted client instance
       final Map<String, dynamic> headers = client.createSignedHeaders(
         method: 'GET',
-        fileKey: fileKey,
+        fileKey: normalizedKey,
         baseHeaders: baseHeaders,
         params: updatedParams,
       );
@@ -78,34 +82,50 @@ mixin GetObjectImpl on IOSSService {
         responseType: ResponseType.bytes,
       );
 
-      final Response<dynamic> response =
-          await client.requestHandler.sendRequest(
-        uri: uri,
-        method: 'GET',
-        options: requestOptions,
-        cancelToken: cancelToken,
-        onReceiveProgress: params?.onReceiveProgress,
-        onSendProgress: params?.onSendProgress,
-      );
+      try {
+        final Response<dynamic> response =
+            await client.requestHandler.sendRequest(
+          uri: uri,
+          method: 'GET',
+          options: requestOptions,
+          cancelToken: cancelToken,
+          onReceiveProgress: params?.onReceiveProgress,
+          onSendProgress: params?.onSendProgress,
+        );
 
-      return response;
+        return response;
+      } catch (e, stackTrace) {
+        if (e is OSSException) {
+          rethrow;
+        }
+        Error.throwWithStackTrace(
+          OSSException.fromError(
+            e,
+            message: '获取对象失败: ${e is DioException ? (e.message ?? e) : e}',
+          ),
+          stackTrace,
+        );
+      }
     });
   }
 
   /// 获取OSS对象元数据信息
   ///
   /// 该方法用于从阿里云OSS获取指定的对象元数据信息。
+  /// 仅当对象不存在（HTTP 404）时返回 `null`；权限/网络/响应头缺失或 CORS
+  /// 未暴露必需头（Content-Length / ETag / Last-Modified）时抛出 [OSSException]。
   ///
   /// 参数：
-  /// - [fileKey] 要下载的文件对象的键值（路径）
+  /// - [fileKey] 要查询的文件对象的键值（路径）
   /// - [params] 可选的请求参数,包含进度回调、超时设置等
   @override
   Future<ObjectMeta?> getObjectMeta(
     String fileKey, {
     OSSRequestParams? params,
   }) {
+    final String normalizedKey = OSSUtils.normalizeObjectKey(fileKey);
     // 参数验证
-    if (fileKey.isEmpty) {
+    if (normalizedKey.isEmpty) {
       throw const OSSException(
         type: OSSErrorType.invalidArgument,
         message: 'File key 不能为空',
@@ -128,7 +148,7 @@ mixin GetObjectImpl on IOSSService {
 
       final Uri uri = client.buildOssUri(
         bucket: updatedParams.bucketName,
-        fileKey: fileKey,
+        fileKey: normalizedKey,
         queryParameters: updatedParams.queryParameters,
       );
       final Map<String, dynamic> baseHeaders = <String, dynamic>{
@@ -138,47 +158,73 @@ mixin GetObjectImpl on IOSSService {
       // Access private method via the casted client instance
       final Map<String, dynamic> headers = client.createSignedHeaders(
         method: 'HEAD',
-        fileKey: fileKey,
+        fileKey: normalizedKey,
         baseHeaders: baseHeaders,
         params: updatedParams,
       );
 
       final Options requestOptions = (params?.options ?? Options()).copyWith(
         headers: headers,
-        responseType: ResponseType.stream,
+        responseType: ResponseType.plain,
         validateStatus: (int? status) {
           status = status ?? 0;
           return status == 404 || (status >= 200 && status < 300);
         },
       );
 
-      final Response<dynamic> response =
-          await client.requestHandler.sendRequest(
-        uri: uri,
-        method: 'HEAD',
-        options: requestOptions,
-        cancelToken: cancelToken,
-        onReceiveProgress: params?.onReceiveProgress,
-        onSendProgress: params?.onSendProgress,
-      );
-      if (response.statusCode == 404) {
-        //对象不存在
-        return null;
-      }
+      final Response<dynamic> response;
       try {
-        final String length =
-            response.headers.value(Headers.contentLengthHeader)!;
-        return ObjectMeta(
-          contentLength: int.parse(length),
-          eTag: response.headers.value('ETag')!,
-          transitionTime: response.headers.value('x-oss-transition-time'),
-          lastAccessTime: response.headers.value('x-oss-last-access-time'),
-          lastModified: response.headers.value('Last-Modified')!,
-          versionId: response.headers.value('x-oss-version-id'),
+        response = await client.requestHandler.sendRequest(
+          uri: uri,
+          method: 'HEAD',
+          options: requestOptions,
+          cancelToken: cancelToken,
+          onReceiveProgress: params?.onReceiveProgress,
+          onSendProgress: params?.onSendProgress,
         );
-      } catch (err) {
+      } catch (e, stackTrace) {
+        if (e is OSSException) {
+          rethrow;
+        }
+        Error.throwWithStackTrace(
+          OSSException.fromError(
+            e,
+            message: '获取对象元数据失败: ${e is DioException ? (e.message ?? e) : e}',
+          ),
+          stackTrace,
+        );
+      }
+
+      if (response.statusCode == 404) {
+        // 对象不存在
         return null;
       }
+
+      final String? lengthHeader =
+          response.headers.value(Headers.contentLengthHeader);
+      final int? contentLength =
+          lengthHeader != null ? int.tryParse(lengthHeader.trim()) : null;
+      final String? eTag = response.headers.value('ETag');
+      final String? lastModified = response.headers.value('Last-Modified');
+
+      if (contentLength == null || eTag == null || lastModified == null) {
+        throw OSSException(
+          type: OSSErrorType.invalidResponse,
+          message:
+              '无法解析对象元数据响应头（缺少或非法的 Content-Length / ETag / Last-Modified，请检查服务端或 CORS Expose-Headers 配置）',
+          response: response,
+          requestOptions: response.requestOptions,
+        );
+      }
+
+      return ObjectMeta(
+        contentLength: contentLength,
+        eTag: eTag,
+        transitionTime: response.headers.value('x-oss-transition-time'),
+        lastAccessTime: response.headers.value('x-oss-last-access-time'),
+        lastModified: lastModified,
+        versionId: response.headers.value('x-oss-version-id'),
+      );
     });
   }
 
@@ -186,13 +232,15 @@ mixin GetObjectImpl on IOSSService {
   ///
   /// [fileKey] OSS对象的键值
   /// [params] 可选的请求参数,包含下载进度回调等配置
-  /// 返回一个 [Response] 对象,其中包含文件内容的字节流
+  /// 返回一个 [Response] 对象,其中包含文件内容的字节流。
+  /// 若未提供外部 `cancelToken`，内部令牌将一直保持活跃直至流消费完毕或被取消。
   Future<Response<Stream<List<int>>>> getObjectStream(
     String fileKey, {
     OSSRequestParams? params,
   }) async {
+    final String normalizedKey = OSSUtils.normalizeObjectKey(fileKey);
     // 参数验证
-    if (fileKey.isEmpty) {
+    if (normalizedKey.isEmpty) {
       throw const OSSException(
         type: OSSErrorType.invalidArgument,
         message: 'File key 不能为空',
@@ -200,10 +248,12 @@ mixin GetObjectImpl on IOSSService {
     }
 
     final OSSClient client = this as OSSClient;
+    final bool managesInternalToken = params?.cancelToken == null;
 
     return client.requestHandler.executeRequest<Response<Stream<List<int>>>>(
       fileKey,
       params?.cancelToken,
+      releaseTokenOnReturn: false,
       (CancelToken cancelToken) async {
         // 更新请求参数
         final OSSRequestParams updatedParams =
@@ -211,7 +261,7 @@ mixin GetObjectImpl on IOSSService {
 
         final Uri uri = client.buildOssUri(
           bucket: updatedParams.bucketName,
-          fileKey: fileKey,
+          fileKey: normalizedKey,
           queryParameters: updatedParams.queryParameters,
         );
 
@@ -223,7 +273,7 @@ mixin GetObjectImpl on IOSSService {
 
         final Map<String, dynamic> headers = client.createSignedHeaders(
           method: 'GET',
-          fileKey: fileKey,
+          fileKey: normalizedKey,
           baseHeaders: baseHeaders,
           params: updatedParams,
         );
@@ -233,19 +283,43 @@ mixin GetObjectImpl on IOSSService {
           responseType: ResponseType.stream,
         );
 
-        final Response<dynamic> response =
-            await client.requestHandler.sendRequest(
-          uri: uri,
-          method: 'GET',
-          options: requestOptions,
+        final Response<dynamic> response;
+        try {
+          response = await client.requestHandler.sendRequest(
+            uri: uri,
+            method: 'GET',
+            options: requestOptions,
+            cancelToken: cancelToken,
+            onReceiveProgress: params?.onReceiveProgress,
+            onSendProgress: params?.onSendProgress,
+          );
+        } catch (e, stackTrace) {
+          if (e is OSSException) {
+            rethrow;
+          }
+          Error.throwWithStackTrace(
+            OSSException.fromError(
+              e,
+              message: '流式获取对象失败: ${e is DioException ? (e.message ?? e) : e}',
+            ),
+            stackTrace,
+          );
+        }
+
+        final ResponseBody responseBody = response.data as ResponseBody;
+        final Stream<List<int>> managedStream = _bindStreamLifecycle(
+          sourceStream: responseBody.stream,
           cancelToken: cancelToken,
-          onReceiveProgress: params?.onReceiveProgress,
-          onSendProgress: params?.onSendProgress,
+          requestOptions: response.requestOptions,
+          onFinalize: () {
+            if (managesInternalToken) {
+              client.requestHandler.releaseToken(fileKey, cancelToken);
+            }
+          },
         );
 
-        // return response as Response<Stream<List<int>>>;
         return Response<Stream<List<int>>>(
-          data: (response.data as ResponseBody).stream,
+          data: managedStream,
           statusCode: response.statusCode,
           requestOptions: response.requestOptions,
           isRedirect: response.isRedirect,
@@ -255,5 +329,111 @@ mixin GetObjectImpl on IOSSService {
         );
       },
     );
+  }
+
+  /// 将响应流生命周期与 [cancelToken] 及令牌清理回调绑定。
+  ///
+  /// - 流正常结束、发生错误或下游主动取消订阅时释放内部令牌；
+  /// - 外部调用 `cancelRequest`/`cancelAll` 取消 [cancelToken] 时，立即中止上游订阅、
+  ///   向下游抛出 `OSSErrorType.requestCancelled` 并关闭流控制器。
+  Stream<List<int>> _bindStreamLifecycle({
+    required Stream<List<int>> sourceStream,
+    required CancelToken cancelToken,
+    required RequestOptions requestOptions,
+    required void Function() onFinalize,
+  }) {
+    late final StreamController<List<int>> controller;
+    StreamSubscription<List<int>>? subscription;
+    bool finalized = false;
+
+    void finalize() {
+      if (finalized) {
+        return;
+      }
+      finalized = true;
+      onFinalize();
+    }
+
+    void handleCancel(DioException cancelError) {
+      final OSSException exception = OSSException.fromDioException(
+        cancelError,
+        message: '流式下载已取消',
+      );
+      final StreamSubscription<List<int>>? activeSub = subscription;
+      subscription = null;
+      if (activeSub != null) {
+        unawaited(activeSub.cancel());
+      } else if (!controller.hasListener && !controller.isClosed) {
+        // 若取消发生在调用方 listen 之前，提前取消底层响应流释放连接；
+        // 暂不关闭 controller，留待 onListen 触发时向监听者抛出取消异常。
+        unawaited(
+          sourceStream.listen((_) {}, onError: (Object _) {}).cancel(),
+        );
+      }
+      if (controller.hasListener && !controller.isClosed) {
+        controller.addError(exception);
+        unawaited(controller.close());
+      }
+      finalize();
+    }
+
+    controller = StreamController<List<int>>(
+      onListen: () {
+        if (cancelToken.isCancelled) {
+          final DioException cancelErr = cancelToken.cancelError ??
+              DioException.requestCancelled(
+                requestOptions: requestOptions,
+                reason: 'Stream request cancelled',
+              );
+          handleCancel(cancelErr);
+          return;
+        }
+        subscription = sourceStream.listen(
+          (List<int> chunk) {
+            if (!controller.isClosed) {
+              controller.add(chunk);
+            }
+          },
+          onError: (Object error, StackTrace stackTrace) {
+            if (!controller.isClosed) {
+              final Object wrapped = error is OSSException
+                  ? error
+                  : OSSException.fromError(
+                      error,
+                      message:
+                          '流式读取对象失败: ${error is DioException ? (error.message ?? error) : error}',
+                    );
+              controller.addError(wrapped, stackTrace);
+            }
+          },
+          onDone: () {
+            subscription = null;
+            if (!controller.isClosed) {
+              unawaited(controller.close());
+            }
+            finalize();
+          },
+        );
+      },
+      onPause: () => subscription?.pause(),
+      onResume: () => subscription?.resume(),
+      onCancel: () async {
+        final StreamSubscription<List<int>>? activeSub = subscription;
+        subscription = null;
+        try {
+          await activeSub?.cancel();
+        } finally {
+          finalize();
+        }
+      },
+    );
+
+    unawaited(
+      cancelToken.whenCancel.then((DioException cancelError) {
+        handleCancel(cancelError);
+      }),
+    );
+
+    return controller.stream;
   }
 }

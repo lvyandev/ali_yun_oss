@@ -75,15 +75,14 @@ mixin UploadPartImpl on IOSSService {
       requestKey,
       params?.cancelToken,
       (CancelToken cancelToken) async {
-        // 准备查询参数
+        // 更新请求参数（合并调用方自定义查询参数）
+        final OSSRequestParams updatedParams =
+            params ?? const OSSRequestParams();
         final Map<String, dynamic> queryParams = <String, dynamic>{
+          ...?updatedParams.queryParameters,
           'partNumber': partNumber,
           'uploadId': uploadId,
         };
-
-        // 更新请求参数
-        final OSSRequestParams updatedParams =
-            params ?? const OSSRequestParams();
         final OSSRequestParams paramsWithQuery = updatedParams.copyWith(
           queryParameters: queryParams,
         );
@@ -110,18 +109,33 @@ mixin UploadPartImpl on IOSSService {
           headers: headers,
         );
 
-        final Response<dynamic> response =
-            await client.requestHandler.sendRequest(
-          uri: uri,
-          method: 'PUT',
-          options: requestOptions,
-          data: Stream<List<int>>.fromIterable(<List<int>>[partData]),
-          cancelToken: cancelToken,
-          onReceiveProgress: params?.onReceiveProgress,
-          onSendProgress: params?.onSendProgress,
-        );
+        try {
+          final Response<dynamic> response =
+              await client.requestHandler.sendRequest(
+            uri: uri,
+            method: 'PUT',
+            options: requestOptions,
+            data: Stream<List<int>>.fromIterable(<List<int>>[partData]),
+            cancelToken: cancelToken,
+            onReceiveProgress: params?.onReceiveProgress,
+            onSendProgress: params?.onSendProgress,
+          );
 
-        return response;
+          return response;
+        } catch (e, stackTrace) {
+          if (e is OSSException) {
+            rethrow;
+          }
+          Error.throwWithStackTrace(
+            OSSException.fromError(
+              e,
+              message:
+                  '上传分片失败: ${e is DioException ? (e.message ?? e) : e}',
+              type: OSSErrorType.uploadPartFailed,
+            ),
+            stackTrace,
+          );
+        }
       },
     );
   }
@@ -146,6 +160,24 @@ mixin UploadPartImpl on IOSSService {
     OSSRequestParams? params,
   }) async {
     // 添加参数验证
+    if (fileKey.isEmpty) {
+      throw const OSSException(
+        type: OSSErrorType.invalidArgument,
+        message: 'fileKey不能为空',
+      );
+    }
+    if (partNumber < 1 || partNumber > 10000) {
+      throw const OSSException(
+        type: OSSErrorType.invalidArgument,
+        message: 'partNumber必须在1-10000之间',
+      );
+    }
+    if (uploadId.isEmpty) {
+      throw const OSSException(
+        type: OSSErrorType.invalidArgument,
+        message: 'uploadId不能为空',
+      );
+    }
     if (contentLength <= 0) {
       throw const OSSException(
         type: OSSErrorType.invalidArgument,
@@ -162,15 +194,14 @@ mixin UploadPartImpl on IOSSService {
       requestKey,
       params?.cancelToken,
       (CancelToken effectiveToken) async {
-        // 准备查询参数
+        // 更新请求参数（合并调用方自定义查询参数）
+        final OSSRequestParams updatedParams =
+            params ?? const OSSRequestParams();
         final Map<String, dynamic> queryParams = <String, dynamic>{
+          ...?updatedParams.queryParameters,
           'partNumber': partNumber,
           'uploadId': uploadId,
         };
-
-        // 更新请求参数
-        final OSSRequestParams updatedParams =
-            params ?? const OSSRequestParams();
         final OSSRequestParams paramsWithQuery = updatedParams.copyWith(
           queryParameters: queryParams,
         );
@@ -197,18 +228,33 @@ mixin UploadPartImpl on IOSSService {
           headers: headers,
         );
 
-        final Response<dynamic> response =
-            await client.requestHandler.sendRequest(
-          uri: uri,
-          method: 'PUT',
-          data: dataStream,
-          options: requestOptions,
-          cancelToken: effectiveToken,
-          onReceiveProgress: params?.onReceiveProgress,
-          onSendProgress: params?.onSendProgress,
-        );
+        try {
+          final Response<dynamic> response =
+              await client.requestHandler.sendRequest(
+            uri: uri,
+            method: 'PUT',
+            data: dataStream,
+            options: requestOptions,
+            cancelToken: effectiveToken,
+            onReceiveProgress: params?.onReceiveProgress,
+            onSendProgress: params?.onSendProgress,
+          );
 
-        return response;
+          return response;
+        } catch (e, stackTrace) {
+          if (e is OSSException) {
+            rethrow;
+          }
+          Error.throwWithStackTrace(
+            OSSException.fromError(
+              e,
+              message:
+                  '上传分片失败: ${e is DioException ? (e.message ?? e) : e}',
+              type: OSSErrorType.uploadPartFailed,
+            ),
+            stackTrace,
+          );
+        }
       },
     );
   }

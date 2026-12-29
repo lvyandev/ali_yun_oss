@@ -18,8 +18,12 @@ class OSSRequestManager {
   ///
   /// 创建一个新的 OSS 请求管理器实例
   OSSRequestManager();
-  /// 存储请求键与取消令牌的映射关系
-  final Map<String, CancelToken> _tokens = <String, CancelToken>{};
+
+  /// 存储请求键与对应并发请求取消令牌集合的映射关系。
+  ///
+  /// 同一 `fileKey` 可能并发触发多个请求（如并发下载、元数据探测等），
+  /// 按集合追踪可避免后发请求覆盖或先完成请求误删在途请求的取消令牌。
+  final Map<String, Set<CancelToken>> _tokens = <String, Set<CancelToken>>{};
 
   /// 请求ID计数器,用于生成唯一的请求ID
   int _requestId = 0;
@@ -32,46 +36,46 @@ class OSSRequestManager {
   /// 返回一个新的唯一请求ID字符串
   String _generateRequestId() => 'request_${_requestId++}';
 
-  /// 获取或创建CancelToken
+  /// 为指定键创建并注册一个新的 CancelToken。
   ///
-  /// 根据提供的键获取现有的 CancelToken,如果不存在则创建新的令牌。
-  /// 这确保了同一个键的多次调用会返回相同的 CancelToken 实例。
+  /// 每次调用均返回独立的新令牌并登记到该键的活跃集合中，同时清理已取消的旧令牌，
+  /// 避免同键并发请求互相覆盖或继承已取消状态。
   ///
   /// 参数：
   /// - [key] 可选的请求键,可以是文件键或其他唯一标识。如果为 null,将自动生成一个唯一的请求ID
   ///
-  /// 返回与指定键关联的 CancelToken 实例
+  /// 返回与指定键关联的新 [CancelToken] 实例
   CancelToken getToken([String? key]) {
-    // 如果没有提供键,生成一个唯一的请求ID
     final String requestKey = key ?? _generateRequestId();
-
-    // 仅复用未取消的活跃令牌，避免同 key 新请求继承已失效状态
-    final CancelToken? existing = _tokens[requestKey];
-    if (existing != null && !existing.isCancelled) {
-      return existing;
-    }
+    final Set<CancelToken> tokenSet = _tokens.putIfAbsent(
+      requestKey,
+      () => <CancelToken>{},
+    );
+    tokenSet.removeWhere((CancelToken token) => token.isCancelled);
     final CancelToken fresh = CancelToken();
-    _tokens[requestKey] = fresh;
+    tokenSet.add(fresh);
     return fresh;
   }
 
   /// 取消指定请求
   ///
-  /// 根据提供的键取消相应的请求。如果找到并成功取消,该令牌将从管理器中移除。
-  /// 如果指定的键不存在或已经被取消,则不执行任何操作。
+  /// 根据提供的键取消该键下所有进行中的请求,并从管理器中移除对应令牌集合。
+  /// 如果指定的键不存在或均已被取消,则不执行任何操作。
   ///
   /// 参数：
   /// - [key] 要取消的请求的唯一键,通常是文件键或请求ID
   ///
   /// 注意：该方法不会抛出异常,即使指定的键不存在
   void cancelRequest(String key) {
-    // 获取与键关联的取消令牌
-    final CancelToken? token = _tokens[key];
+    final Set<CancelToken>? tokenSet = _tokens.remove(key);
+    if (tokenSet == null || tokenSet.isEmpty) {
+      return;
+    }
 
-    // 只有当令牌存在且未被取消时才执行取消操作
-    if (token != null && !token.isCancelled) {
-      token.cancel('Request cancelled by user');
-      _tokens.remove(key); // 移除已取消的令牌
+    for (final CancelToken token in List<CancelToken>.from(tokenSet)) {
+      if (!token.isCancelled) {
+        token.cancel('Request cancelled by user');
+      }
     }
   }
 
@@ -80,13 +84,26 @@ class OSSRequestManager {
   /// 从管理器中移除指定键的取消令牌,而不取消请求。
   /// 这通常在请求完成或失败后调用,以清理资源。
   ///
-  /// 与 [cancelRequest] 不同,该方法只移除令牌而不取消请求。
-  /// 如果指定的键不存在,则不执行任何操作。
+  /// 若提供了 [token]，仅移除该特定请求的令牌，不影响同键下其他仍在进行的并发请求；
+  /// 若 [token] 为 null，则移除该键下的全部令牌映射。
   ///
   /// 参数：
   /// - [key] 要移除的取消令牌的唯一键
-  void removeToken(String key) {
-    _tokens.remove(key);
+  /// - [token] 可选，仅移除指定的单个令牌实例
+  void removeToken(String key, [CancelToken? token]) {
+    if (token == null) {
+      _tokens.remove(key);
+      return;
+    }
+    final Set<CancelToken>? tokenSet = _tokens[key];
+    if (tokenSet == null) {
+      return;
+    }
+    tokenSet.remove(token);
+    tokenSet.removeWhere((CancelToken existing) => existing.isCancelled);
+    if (tokenSet.isEmpty) {
+      _tokens.remove(key);
+    }
   }
 
   /// 取消所有请求
@@ -103,9 +120,9 @@ class OSSRequestManager {
   void cancelAll() {
     try {
       // 首先创建一份令牌的副本,避免在遍历过程中修改集合
-      final List<CancelToken> tokensToCancel = List<CancelToken>.from(
-        _tokens.values,
-      );
+      final List<CancelToken> tokensToCancel = <CancelToken>[
+        for (final Set<CancelToken> tokenSet in _tokens.values) ...tokenSet,
+      ];
 
       // 取消所有未被取消的请求
       for (final CancelToken token in tokensToCancel) {
@@ -129,10 +146,15 @@ class OSSRequestManager {
   ///
   /// 返回当前活跃（未取消）的请求数量
   int getActiveRequestCount() {
-    // 过滤出未取消的令牌
-    return _tokens.values
-        .where((CancelToken token) => !token.isCancelled)
-        .length;
+    int count = 0;
+    for (final Set<CancelToken> tokenSet in _tokens.values) {
+      for (final CancelToken token in tokenSet) {
+        if (!token.isCancelled) {
+          count++;
+        }
+      }
+    }
+    return count;
   }
 
   /// 获取所有活跃请求的键
@@ -144,9 +166,10 @@ class OSSRequestManager {
   List<String> getActiveRequestKeys() {
     return _tokens.entries
         .where(
-          (MapEntry<String, CancelToken> entry) => !entry.value.isCancelled,
+          (MapEntry<String, Set<CancelToken>> entry) =>
+              entry.value.any((CancelToken token) => !token.isCancelled),
         )
-        .map((MapEntry<String, CancelToken> entry) => entry.key)
+        .map((MapEntry<String, Set<CancelToken>> entry) => entry.key)
         .toList();
   }
 
@@ -160,7 +183,8 @@ class OSSRequestManager {
   ///
   /// 返回布尔值,表示请求是否活跃
   bool isRequestActive(String key) {
-    final CancelToken? token = _tokens[key];
-    return token != null && !token.isCancelled;
+    final Set<CancelToken>? tokenSet = _tokens[key];
+    return tokenSet != null &&
+        tokenSet.any((CancelToken token) => !token.isCancelled);
   }
 }

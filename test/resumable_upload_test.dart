@@ -130,7 +130,6 @@ OSSClient _initClient(HttpClientAdapter adapter) {
       endpoint: 'oss-cn-hangzhou.aliyuncs.com',
       region: 'cn-hangzhou',
       dio: dio,
-      enableLogInterceptor: false,
       maxConcurrency: 1,
     ),
   );

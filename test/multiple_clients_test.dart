@@ -11,7 +11,6 @@ void main() {
           bucketName: 'first-bucket',
           endpoint: 'oss-cn-hangzhou.aliyuncs.com',
           region: 'cn-hangzhou',
-          enableLogInterceptor: false,
         ),
       );
       final OSSClient secondClient = OSSClient(
@@ -21,7 +20,6 @@ void main() {
           bucketName: 'second-bucket',
           endpoint: 'oss-cn-beijing.aliyuncs.com',
           region: 'cn-beijing',
-          enableLogInterceptor: false,
         ),
       );
 
@@ -47,7 +45,6 @@ void main() {
           bucketName: 'first-bucket',
           endpoint: 'oss-cn-hangzhou.aliyuncs.com',
           region: 'cn-hangzhou',
-          enableLogInterceptor: false,
         ),
       );
       final OSSClient secondClient = OSSClient(
@@ -57,7 +54,6 @@ void main() {
           bucketName: 'second-bucket',
           endpoint: 'oss-cn-beijing.aliyuncs.com',
           region: 'cn-beijing',
-          enableLogInterceptor: false,
         ),
       );
 
@@ -105,7 +101,6 @@ void main() {
           bucketName: 'legacy-first-bucket',
           endpoint: 'oss-cn-hangzhou.aliyuncs.com',
           region: 'cn-hangzhou',
-          enableLogInterceptor: false,
         ),
       );
       final OSSClient secondClient = OSSClient.init(
@@ -115,7 +110,6 @@ void main() {
           bucketName: 'legacy-second-bucket',
           endpoint: 'oss-cn-shanghai.aliyuncs.com',
           region: 'cn-shanghai',
-          enableLogInterceptor: false,
         ),
       );
 

@@ -70,11 +70,14 @@ mixin InitiateMultipartUploadImpl on IOSSService {
       requestKey,
       params?.cancelToken,
       (CancelToken cancelToken) async {
-        // 准备查询参数
+        // 准备查询参数（合并调用方自定义参数，不覆盖）
         final OSSRequestParams updatedParams =
             params ?? const OSSRequestParams();
         final OSSRequestParams paramsWithQuery = updatedParams.copyWith(
-          queryParameters: <String, dynamic>{'uploads': ''},
+          queryParameters: <String, dynamic>{
+            ...?updatedParams.queryParameters,
+            'uploads': '',
+          },
         );
 
         // 使用 buildOssUri 构建 URI
@@ -126,12 +129,18 @@ mixin InitiateMultipartUploadImpl on IOSSService {
             redirects: response.redirects,
             extra: response.extra,
           );
-        } catch (e) {
-          throw OSSException(
-            type: OSSErrorType.initiateMultipartFailed,
-            message: '初始化分片上传失败: ${e.toString()}',
-            originalError: e,
-            requestOptions: e is DioException ? e.requestOptions : null,
+        } catch (e, stackTrace) {
+          if (e is OSSException) {
+            rethrow;
+          }
+          Error.throwWithStackTrace(
+            OSSException.fromError(
+              e,
+              message:
+                  '初始化分片上传失败: ${e is DioException ? (e.message ?? e) : e}',
+              type: OSSErrorType.initiateMultipartFailed,
+            ),
+            stackTrace,
           );
         }
       },

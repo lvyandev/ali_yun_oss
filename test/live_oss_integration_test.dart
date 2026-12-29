@@ -496,7 +496,6 @@ class _LiveOssConfig {
       bucketName: bucketName,
       endpoint: endpoint,
       region: region,
-      enableLogInterceptor: false,
       maxConcurrency: 2,
     );
   }

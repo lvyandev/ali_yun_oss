@@ -32,7 +32,7 @@ void main() {
       expect(config.securityToken, isNull); // securityToken 应为 null
 
       // 验证默认值
-      expect(config.enableLogInterceptor, isTrue);
+      expect(config.enableLogInterceptor, isFalse);
       expect(config.maxConcurrency, 5);
       expect(config.dio, isNull);
       expect(config.interceptors, isNull);
@@ -61,7 +61,7 @@ void main() {
       expect(config.accessKeySecret, 'test_key_secret');
       expect(config.bucketName, 'test-bucket');
       expect(config.securityToken, isNull); // 默认应为 null
-      expect(config.enableLogInterceptor, isTrue);
+      expect(config.enableLogInterceptor, isFalse);
       expect(config.maxConcurrency, 3); // 测试环境默认为3
 
       // 验证自定义测试值（不带 securityToken）
@@ -94,7 +94,7 @@ void main() {
         accessKeyId: 'test-key-id',
         accessKeySecret: 'test-key-secret',
         bucketName: 'test-bucket',
-        enableLogInterceptor: false,
+        enableLogInterceptor: true,
         maxConcurrency: 8,
       );
 
@@ -107,7 +107,7 @@ void main() {
       expect(json['accessKeyId'], 'test-key-id');
       expect(json['accessKeySecret'], 'test-key-secret');
       expect(json['bucketName'], 'test-bucket');
-      expect(json['enableLogInterceptor'], false);
+      expect(json['enableLogInterceptor'], true);
       expect(json['maxConcurrency'], 8);
       expect(
         json.containsKey('securityToken'),

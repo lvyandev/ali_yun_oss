@@ -144,7 +144,6 @@ void main() {
         endpoint: 'oss-cn-hangzhou.aliyuncs.com',
         region: 'cn-hangzhou',
         bucketName: 'bucket',
-        enableLogInterceptor: false,
         interceptors: <Interceptor>[tracker],
       ),
     );

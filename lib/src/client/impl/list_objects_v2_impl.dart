@@ -60,8 +60,10 @@ mixin ListBucketResultImpl on IOSSService {
         (
       CancelToken cancelToken,
     ) async {
-      // 更新请求参数
+      // 更新请求参数（合并调用方自定义查询参数，同时保护必须参数 list-type）
+      OSSRequestParams updatedParams = params ?? const OSSRequestParams();
       final Map<String, dynamic> queryParameters = <String, dynamic>{
+        ...?updatedParams.queryParameters,
         'list-type': '2', // 必须为2表示V2版本
         if (delimiter != null) 'delimiter': delimiter,
         if (startAfter != null) 'start-after': startAfter,
@@ -70,10 +72,6 @@ mixin ListBucketResultImpl on IOSSService {
         if (prefix != null) 'prefix': prefix,
         'fetch-owner': fetchOwner.toString(),
       };
-      OSSRequestParams updatedParams = params ??
-          const OSSRequestParams(queryParameters: <String, dynamic>{});
-      queryParameters
-          .addAll(updatedParams.queryParameters ?? <String, dynamic>{});
       updatedParams = updatedParams.copyWith(queryParameters: queryParameters);
 
       final Uri uri = client.buildOssUri(
@@ -99,15 +97,28 @@ mixin ListBucketResultImpl on IOSSService {
         responseType: ResponseType.plain,
       );
 
-      final Response<dynamic> response =
-          await client.requestHandler.sendRequest(
-        uri: uri,
-        method: 'GET',
-        options: requestOptions,
-        cancelToken: cancelToken,
-        onReceiveProgress: params?.onReceiveProgress,
-        onSendProgress: params?.onSendProgress,
-      );
+      final Response<dynamic> response;
+      try {
+        response = await client.requestHandler.sendRequest(
+          uri: uri,
+          method: 'GET',
+          options: requestOptions,
+          cancelToken: cancelToken,
+          onReceiveProgress: params?.onReceiveProgress,
+          onSendProgress: params?.onSendProgress,
+        );
+      } catch (e, stackTrace) {
+        if (e is OSSException) {
+          rethrow;
+        }
+        Error.throwWithStackTrace(
+          OSSException.fromError(
+            e,
+            message: '列举对象列表失败: ${e is DioException ? (e.message ?? e) : e}',
+          ),
+          stackTrace,
+        );
+      }
 
       // 解析XML响应
       if (response.data == null) {

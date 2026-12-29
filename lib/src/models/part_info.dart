@@ -122,9 +122,26 @@ class PartInfo {
   /// 这个字段主要用于信息展示和调试,在完成分片上传时不需要提供。
   final int size;
 
-  /// 将 PartInfo 转换为 XML 字符串片段
+  /// 将 PartInfo 转换为用于 CompleteMultipartUpload 请求的标准 XML 片段
   ///
-  /// 生成用于 CompleteMultipartUpload 请求的 XML 片段。
+  /// 按阿里云 OSS CompleteMultipartUpload 规范，仅包含 `<PartNumber>` 与
+  /// `<ETag>` 两个子元素，不包含 `<LastModified>` 或 `<Size>`。
+  String toCompleteXmlFragment() {
+    final XmlBuilder builder = XmlBuilder();
+    builder.element(
+      'Part',
+      nest: () {
+        builder.element('PartNumber', nest: partNumber.toString());
+        builder.element('ETag', nest: eTag);
+      },
+    );
+    return builder.buildDocument().rootElement.toXmlString(pretty: true);
+  }
+
+  /// 将 PartInfo 转换为完整 XML 字符串片段（含全部字段）
+  ///
+  /// 主要用于完整分片元数据序列化与往返解析；构造 CompleteMultipartUpload
+  /// 请求体请使用 [toCompleteXmlFragment]。
   ///
   /// 注意：ETag 值通常包含双引号,调用者传入时应确保包含。
   ///
