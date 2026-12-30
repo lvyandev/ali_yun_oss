@@ -637,7 +637,7 @@ void main() {
       expect(uploadedPartCount, 1);
       expect(capturedCompleteXml, isNotNull);
       expect(capturedCompleteXml, contains('<PartNumber>1</PartNumber>'));
-      expect(capturedCompleteXml, contains('<ETag>etag-small-1</ETag>'));
+      expect(capturedCompleteXml, contains('<ETag>"etag-small-1"</ETag>'));
       expect(capturedCompleteXml, isNot(contains('<LastModified>')));
       expect(capturedCompleteXml, isNot(contains('<Size>')));
     });

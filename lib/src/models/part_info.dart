@@ -52,7 +52,7 @@ class PartInfo {
     }
 
     return PartInfo(
-      eTag: eTag,
+      eTag: normalizeETag(eTag),
       lastModified: lastModified,
       partNumber: partNumber,
       size: size,
@@ -90,10 +90,31 @@ class PartInfo {
   factory PartInfo.forComplete(int partNumber, String eTag) {
     return PartInfo(
       partNumber: partNumber,
-      eTag: eTag,
+      eTag: normalizeETag(eTag),
       lastModified: '', // 完成上传时不需要
       size: 0, // 完成上传时不需要
     );
+  }
+
+  /// 统一规范化分片 ETag 格式，确保非空值始终由一对双引号包裹。
+  ///
+  /// 与阿里云 OSS `ListParts` 响应及 `CompleteMultipartUpload` 规范保持一致：
+  /// 去除首尾空白并剥离多余外层双引号后，统一格式化为 `"<etag>"`。
+  static String normalizeETag(String rawETag) {
+    final String trimmed = rawETag.trim();
+    if (trimmed.isEmpty) {
+      return trimmed;
+    }
+    String unwrapped = trimmed;
+    while (unwrapped.length >= 2 &&
+        unwrapped.startsWith('"') &&
+        unwrapped.endsWith('"')) {
+      unwrapped = unwrapped.substring(1, unwrapped.length - 1).trim();
+    }
+    if (unwrapped.isEmpty) {
+      return '';
+    }
+    return '"$unwrapped"';
   }
   /// 分片的 ETag 值
   ///
@@ -132,7 +153,7 @@ class PartInfo {
       'Part',
       nest: () {
         builder.element('PartNumber', nest: partNumber.toString());
-        builder.element('ETag', nest: eTag);
+        builder.element('ETag', nest: normalizeETag(eTag));
       },
     );
     return builder.buildDocument().rootElement.toXmlString(pretty: true);

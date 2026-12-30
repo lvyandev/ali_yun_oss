@@ -2,6 +2,12 @@
 
 [English](CHANGELOG.md) | [中文](CHANGELOG_zh.md)
 
+## 1.5.4 - 2026-12-30
+
+- **V4 & V1 signing correctness & Web forbidden-header compliance**: Sort V4 `CanonicalQueryString` by `(encodedKey, encodedValue)` tuples instead of raw `'key=value'` strings (fixing 403 `SignatureDoesNotMatch` on prefix-related query keys like `a` and `a-b`); add missing OSS V1 signed subresources (`continuation-token`, `tagging`, `symlink`, `restore`, `x-oss-traffic-limit`); keep `host` in Web V4 signatures without writing forbidden `Host`/`Date`/`content-length` HTTP headers on Web.
+- **Resumable upload authority & stream/HEAD clock-skew hardening**: Rebuild `resumableUpload` progress from remote `_listAllUploadedParts` truth with per-part size validation, validate `effectivePartSize > 0` before division, validate `OSSMultipartUploadCheckpoint` (`bucketName`/`endpoint`/normalized `objectKey`/`fromJson`), and isolate `onCheckpoint` persistence errors from part network retries; add `OSSException.fromDioExceptionAsync` for `ResponseBody` stream error XML parsing & clock-skew retry, support HEAD 403 clock-skew calibration with ±7-day bounds and shared per-endpoint offset cache.
+- **Cancellation, logging & modular refactor**: Prevent STS refresh failure storms via `CancelToken`-aware `_CredentialsRefreshCoordinator`, fix `cancelRequest(ossObjectKey)` for multipart uploads, normalize `PartInfo.eTag` quotes, validate `listObjectsV2` prefix/startAfter by UTF-8 bytes, sanitize `OSSLogInterceptor` bodies, split `multipart_upload_impl.dart` into <=800L part modules, and add `tool/check_architecture_boundary.dart`.
+
 ## 1.5.3 - 2026-12-30
 
 - **External `Dio` isolation & secret redaction**: When `OSSConfig.dio` is supplied, reuse only `externalDio.httpClientAdapter` and base timeout options without inheriting host `externalDio.interceptors` (preventing business auth/pre-handle interceptors from polluting OSS signatures or leaking internal headers); sanitize exception logs in `OSSRequestHandler` through `OSSLogInterceptor.sanitizeText` instead of passing raw `DioException` objects to `dart:developer` `log`; default `OSSConfig.toJson({bool includeSecrets = false})` to redacting `accessKeySecret` and `securityToken` as `'***'` (preserving plaintext only when `includeSecrets: true`).

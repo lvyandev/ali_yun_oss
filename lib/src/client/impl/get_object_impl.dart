@@ -274,29 +274,61 @@ mixin GetObjectImpl on IOSSService {
           ...?updatedParams.options?.headers,
         };
 
-        final Response<dynamic> response;
+        final ({
+          Response<dynamic> response,
+          LinkedCancelToken attemptLink,
+        }) streamAttempt;
         try {
-          response = await client.runWithClockSkewRetry(
-            () {
-              final Map<String, dynamic> headers = client.createSignedHeaders(
-                method: 'GET',
-                fileKey: normalizedKey,
-                baseHeaders: baseHeaders,
-                params: updatedParams,
-              );
-              final Options requestOptions = (params?.options ?? Options())
-                  .copyWith(
-                headers: headers,
-                responseType: ResponseType.stream,
-              );
-              return client.requestHandler.sendRequest(
-                uri: uri,
-                method: 'GET',
-                options: requestOptions,
-                cancelToken: cancelToken,
-                onReceiveProgress: params?.onReceiveProgress,
-                onSendProgress: params?.onSendProgress,
-              );
+          streamAttempt = await client.runWithClockSkewRetry(
+            () async {
+              final LinkedCancelToken attemptLink =
+                  CancelTokenLink.createChild(cancelToken);
+              final CancelToken attemptToken = attemptLink.token;
+              bool transferredToStream = false;
+              try {
+                final Map<String, dynamic> headers = client.createSignedHeaders(
+                  method: 'GET',
+                  fileKey: normalizedKey,
+                  baseHeaders: baseHeaders,
+                  params: updatedParams,
+                );
+                final Options requestOptions = (params?.options ?? Options())
+                    .copyWith(
+                  headers: headers,
+                  responseType: ResponseType.stream,
+                );
+                final Response<dynamic> rawResponse =
+                    await client.requestHandler.sendRequest(
+                  uri: uri,
+                  method: 'GET',
+                  options: requestOptions,
+                  cancelToken: attemptToken,
+                  onReceiveProgress: params?.onReceiveProgress,
+                  onSendProgress: params?.onSendProgress,
+                );
+                transferredToStream = true;
+                return (response: rawResponse, attemptLink: attemptLink);
+              } on DioException catch (dioError, stackTrace) {
+                if (dioError.response?.data is ResponseBody) {
+                  final OSSException decoded =
+                      await OSSException.fromDioExceptionAsync(
+                    dioError,
+                    message: '流式获取对象失败: ${dioError.message ?? dioError}',
+                  );
+                  Error.throwWithStackTrace(decoded, stackTrace);
+                }
+                rethrow;
+              } finally {
+                if (!transferredToStream) {
+                  // 显式取消本次尝试子令牌，触发 Dio handleResponseStream 释放底层
+                  // ResponseBody 连接与 receiveTimeout 定时器，同时保持外层 cancelToken 完好以支持重试。
+                  attemptLink.dispose();
+                  if (!attemptToken.isCancelled) {
+                    attemptToken.cancel('Close error response stream');
+                  }
+                  await Future<void>.microtask(() {});
+                }
+              }
             },
             explicitDateTime: updatedParams.dateTime,
           );
@@ -313,12 +345,18 @@ mixin GetObjectImpl on IOSSService {
           );
         }
 
+        final Response<dynamic> response = streamAttempt.response;
+        final LinkedCancelToken attemptLink = streamAttempt.attemptLink;
         final ResponseBody responseBody = response.data as ResponseBody;
         final Stream<List<int>> managedStream = _bindStreamLifecycle(
           sourceStream: responseBody.stream,
-          cancelToken: cancelToken,
+          cancelToken: attemptLink.token,
           requestOptions: response.requestOptions,
           onFinalize: () {
+            attemptLink.dispose();
+            if (!attemptLink.token.isCancelled) {
+              attemptLink.token.cancel('Stream finalized');
+            }
             if (managesInternalToken) {
               client.requestHandler.releaseToken(fileKey, cancelToken);
             }

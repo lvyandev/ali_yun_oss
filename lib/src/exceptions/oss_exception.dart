@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:dart_aliyun_oss/src/platform/io_shim.dart';
 import 'package:dart_aliyun_oss/src/utils/oss_log_interceptor.dart';
@@ -191,6 +193,163 @@ class OSSException implements Exception {
       message: message ?? error.toString(),
       originalError: error,
     );
+  }
+
+  /// 异步从 [DioException] 创建 [OSSException]，支持流式错误响应（[ResponseBody]）。
+  ///
+  /// 当请求使用 `ResponseType.stream` 且服务端返回错误状态码（如 `403 RequestTimeTooSkewed`、
+  /// `404 NoSuchKey`）时，`error.response?.data` 为 [ResponseBody]。该方法会在限定最大字节数
+  /// （默认 8KB）与短超时（默认 3 秒）内读取错误正文并显式关闭底层流，随后解析 OSS XML 错误码。
+  static Future<OSSException> fromDioExceptionAsync(
+    DioException error, {
+    String? message,
+    OSSErrorType defaultType = OSSErrorType.network,
+    int maxErrorBodyBytes = 8 * 1024,
+    Duration readTimeout = const Duration(seconds: 3),
+  }) async {
+    final Response<dynamic>? rawResponse = error.response;
+    final dynamic responseData = rawResponse?.data;
+    if (rawResponse == null || responseData is! ResponseBody) {
+      return OSSException.fromDioException(
+        error,
+        message: message,
+        defaultType: defaultType,
+      );
+    }
+
+    final String bodyText = await _readResponseBodySnippet(
+      responseData,
+      maxBytes: maxErrorBodyBytes,
+      timeout: readTimeout,
+    );
+    final String? ossErrorCode =
+        bodyText.isEmpty ? null : OSSXmlUtils.extractErrorCode(bodyText);
+
+    final Response<dynamic> decodedResponse = Response<dynamic>(
+      data: bodyText,
+      headers: rawResponse.headers,
+      requestOptions: rawResponse.requestOptions,
+      isRedirect: rawResponse.isRedirect,
+      statusCode: rawResponse.statusCode,
+      statusMessage: rawResponse.statusMessage,
+      redirects: rawResponse.redirects,
+      extra: rawResponse.extra,
+    );
+
+    final OSSErrorType errorType;
+    if (error.type == DioExceptionType.cancel) {
+      errorType = OSSErrorType.requestCancelled;
+    } else if (rawResponse.statusCode == 403) {
+      errorType = OSSErrorType.accessDenied;
+    } else if (rawResponse.statusCode == 404) {
+      errorType = OSSErrorType.notFound;
+    } else if (rawResponse.statusCode != null &&
+        rawResponse.statusCode! >= 500) {
+      errorType = OSSErrorType.serverError;
+    } else {
+      errorType = defaultType;
+    }
+
+    return OSSException(
+      type: errorType,
+      message: message ?? error.message ?? '网络请求错误',
+      response: decodedResponse,
+      originalError: error,
+      requestOptions: error.requestOptions,
+      ossErrorCode: ossErrorCode,
+    );
+  }
+
+  /// 读取流式错误响应体前 [maxBytes] 字节，在达到上限、出错或超时时显式取消底层流。
+  static Future<String> _readResponseBodySnippet(
+    ResponseBody responseBody, {
+    required int maxBytes,
+    required Duration timeout,
+  }) async {
+    if (maxBytes <= 0) {
+      try {
+        await responseBody.stream
+            .listen((_) {}, onError: (Object _) {})
+            .cancel()
+            .timeout(const Duration(milliseconds: 500));
+      } catch (_) {
+        // 忽略底层流关闭异常
+      }
+      return '';
+    }
+
+    final BytesBuilder buffer = BytesBuilder(copy: false);
+    final Completer<void> doneCompleter = Completer<void>();
+    StreamSubscription<Uint8List>? subscription;
+    bool closed = false;
+
+    Future<void> finishAndClose() async {
+      if (closed) {
+        return;
+      }
+      closed = true;
+      final StreamSubscription<Uint8List>? active = subscription;
+      subscription = null;
+      if (active != null) {
+        try {
+          await active.cancel().timeout(const Duration(milliseconds: 500));
+        } catch (_) {
+          // 忽略取消流时的底层异常或超时
+        }
+      }
+      if (!doneCompleter.isCompleted) {
+        doneCompleter.complete();
+      }
+    }
+
+    final Timer timer = Timer(timeout, () {
+      unawaited(finishAndClose());
+    });
+
+    try {
+      subscription = responseBody.stream.listen(
+        (Uint8List chunk) {
+          if (closed) {
+            return;
+          }
+          final int remaining = maxBytes - buffer.length;
+          if (remaining <= 0) {
+            unawaited(finishAndClose());
+            return;
+          }
+          if (chunk.length >= remaining) {
+            buffer.add(
+              chunk.length == remaining
+                  ? chunk
+                  : Uint8List.sublistView(chunk, 0, remaining),
+            );
+            unawaited(finishAndClose());
+          } else {
+            buffer.add(chunk);
+          }
+        },
+        onError: (Object _) {
+          unawaited(finishAndClose());
+        },
+        onDone: () {
+          subscription = null;
+          unawaited(finishAndClose());
+        },
+        cancelOnError: true,
+      );
+      await doneCompleter.future;
+    } catch (_) {
+      await finishAndClose();
+    } finally {
+      timer.cancel();
+      await finishAndClose();
+    }
+
+    final Uint8List bytes = buffer.takeBytes();
+    if (bytes.isEmpty) {
+      return '';
+    }
+    return utf8.decode(bytes, allowMalformed: true);
   }
   /// 错误的类型
   ///

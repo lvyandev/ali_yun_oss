@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:dart_aliyun_oss/src/client/client.dart';
 import 'package:dart_aliyun_oss/src/exceptions/exceptions.dart';
 import 'package:dart_aliyun_oss/src/interfaces/service.dart';
@@ -29,14 +31,14 @@ mixin ListBucketResultImpl on IOSSService {
       );
     }
 
-    if (prefix != null && prefix.length >= 1024) {
+    if (prefix != null && utf8.encode(prefix).length >= 1024) {
       throw const OSSException(
         type: OSSErrorType.invalidArgument,
         message: 'Prefix 长度必须小于1024字节',
       );
     }
 
-    if (startAfter != null && startAfter.length >= 1024) {
+    if (startAfter != null && utf8.encode(startAfter).length >= 1024) {
       throw const OSSException(
         type: OSSErrorType.invalidArgument,
         message: 'StartAfter 长度必须小于1024字节',

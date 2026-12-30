@@ -38,6 +38,7 @@ class AliOssV1SignUtils {
     'callback-var',
     'cname',
     'comp',
+    'continuation-token',
     'cors',
     'delete',
     'lifecycle',
@@ -55,11 +56,15 @@ class AliOssV1SignUtils {
     'response-content-language',
     'response-content-type',
     'response-expires',
+    'restore',
     'security-token',
+    'symlink',
+    'tagging',
     'uploadId',
     'uploads',
     'versionId',
     'x-oss-process',
+    'x-oss-traffic-limit',
   };
 
   /// 生成阿里云OSS V1签名所需的Authorization头
@@ -243,9 +248,11 @@ class AliOssV1SignUtils {
         } else if (lowerKey == 'content-md5') {
           effectiveContentMd5 ??= value?.toString();
         } else if (lowerKey == 'content-length') {
-          if (contentLength == null) {
+          if (!isWeb && contentLength == null) {
             resultHeaders[key] = value;
           }
+        } else if (isWeb && lowerKey == 'host') {
+          // 浏览器禁止手动设置 Host 头
         } else {
           resultHeaders[key] = value;
         }
@@ -286,7 +293,7 @@ class AliOssV1SignUtils {
       ...ossHeaders,
       if (effectiveContentType != null) 'content-type': effectiveContentType,
       if (effectiveContentMd5 != null) 'content-md5': effectiveContentMd5,
-      if (contentLength != null) 'content-length': contentLength,
+      if (!isWeb && contentLength != null) 'content-length': contentLength,
       if (!isWeb) 'Date': date,
       'Authorization': sign,
     };

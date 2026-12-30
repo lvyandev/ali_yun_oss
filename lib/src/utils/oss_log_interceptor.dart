@@ -20,7 +20,7 @@ class OSSLogInterceptor extends Interceptor {
   /// [error] 是否打印错误信息 (默认: true)
   /// [logPrint] 日志打印函数 (默认: print)
   /// [sensitiveHeaders] 需要屏蔽的敏感请求头列表。这些请求头的值将在日志中显示为 '*** MASKED ***'。比较时会忽略大小写。(默认: ['Authorization', 'Proxy-Authorization'])
-  /// [maxLogLength] 字符串日志的最大打印长度。超过此长度的字符串将被截断。(默认: 500)
+  /// [maxLogLength] 字符串日志的最大打印长度。超过此长度的字符串将被截断。(默认: 4000)
   const OSSLogInterceptor({
     this.request = true,
     this.requestHeader = true,
@@ -249,7 +249,7 @@ class OSSLogInterceptor extends Interceptor {
           }
           if (responseBody) {
             buf.writeln('Response Data:');
-            buf.writeln(sanitizeText(_formatData(resp.data)));
+            buf.writeln(_formatData(resp.data));
           }
         }
         logPrint(buf.toString());
@@ -258,7 +258,7 @@ class OSSLogInterceptor extends Interceptor {
         logPrint('uri: ${sanitizeUri(err.requestOptions.uri)}');
         logPrint(sanitizedError);
         if (err.response != null) {
-          _printResponse(err.response!, sanitizeBody: true);
+          _printResponse(err.response!);
         }
         logPrint('');
       }
@@ -269,10 +269,7 @@ class OSSLogInterceptor extends Interceptor {
   /// 打印响应的详细信息
   ///
   /// [response] Dio 响应对象
-  void _printResponse(
-    Response<dynamic> response, {
-    bool sanitizeBody = false,
-  }) {
+  void _printResponse(Response<dynamic> response) {
     _printKV('uri', sanitizeUri(response.requestOptions.uri));
     if (responseHeader) {
       _printKV('statusCode', response.statusCode);
@@ -288,11 +285,7 @@ class OSSLogInterceptor extends Interceptor {
     }
     if (responseBody) {
       logPrint('Response Data:');
-      if (sanitizeBody) {
-        logPrint(sanitizeText(_formatData(response.data)));
-      } else {
-        _printData(response.data);
-      }
+      _printData(response.data);
     }
     logPrint('');
   }
@@ -324,61 +317,43 @@ class OSSLogInterceptor extends Interceptor {
     return isSensitive ? '$key: *** MASKED ***' : '$key: $v';
   }
 
-  /// 打印请求或响应体数据
-  ///
-  /// 根据数据类型进行不同的处理：
-  /// - `List<int>`: 打印字节长度。
-  /// - `Map`: 如果条目过多,则截断打印。
-  /// - `String`: 如果超过 `maxLogLength` 则截断打印。
-  /// - 其他类型: 调用 `toString()` 打印。
+  /// 打印请求或响应体数据（统一先脱敏再截断，降低敏感正文泄露风险）
   ///
   /// [data] 请求或响应体数据
   void _printData(dynamic data) {
-    const int maxMapEntries = 10; // Maximum map entries to print
-    if (data is List<int>) {
-      // 二进制数据,只打印长度信息
-      logPrint('File data: ${data.length} bytes');
-    } else if (data is Map) {
-      // Map 数据,如果过长则截断
-      if (data.length > maxMapEntries) {
-        logPrint(
-          'Map data: {${data.keys.take(maxMapEntries).map((dynamic key) => '$key: ${data[key]}').join(', ')}, ...} (being cut down, total: ${data.length} entries)',
-        );
-      } else {
-        logPrint(data.toString());
-      }
-    } else if (data is String) {
-      // 字符串数据,如果过长则截断
-      if (data.length > maxLogLength) {
-        logPrint(
-          '${data.substring(0, maxLogLength)}... (being cut down, total: ${data.length})',
-        );
-      } else {
-        logPrint(data);
-      }
-    } else {
-      // 其他类型数据
-      logPrint(data.toString());
-  }
+    logPrint(_formatData(data));
   }
 
-  /// 将数据格式化为字符串（供分组输出使用）
+  /// 将请求/响应正文格式化并执行脱敏与截断（供分组输出与逐行输出共用）
   String _formatData(dynamic data) {
     const int maxMapEntries = 10;
     if (data is List<int>) {
       return 'File data: ${data.length} bytes';
-    } else if (data is Map) {
-      if (data.length > maxMapEntries) {
-        return 'Map data: {${data.keys.take(maxMapEntries).map((dynamic key) => '$key: ${data[key]}').join(', ')}, ...} (being cut down, total: ${data.length} entries)';
-      }
-      return data.toString();
-    } else if (data is String) {
-      if (data.length > maxLogLength) {
-        return '${data.substring(0, maxLogLength)}... (being cut down, total: ${data.length})';
-      }
-      return data;
-    } else {
-      return data.toString();
     }
+    if (data is Map) {
+      if (data.length > maxMapEntries) {
+        final String preview = data.keys
+            .take(maxMapEntries)
+            .map((dynamic key) => '$key: ${data[key]}')
+            .join(', ');
+        return sanitizeText(
+          'Map data: {$preview, ...} (being cut down, total: ${data.length} entries)',
+        );
+      }
+      return sanitizeText(data.toString());
+    }
+    if (data is String) {
+      // 先脱敏再截断，避免截断位置落在敏感参数中间导致前半段明文泄露。
+      final String sanitized = sanitizeText(data);
+      if (sanitized.length > maxLogLength) {
+        return '${sanitized.substring(0, maxLogLength)}... (being cut down, total: ${sanitized.length})';
+      }
+      return sanitized;
+    }
+    final String sanitized = sanitizeText(data.toString());
+    if (sanitized.length > maxLogLength) {
+      return '${sanitized.substring(0, maxLogLength)}... (being cut down, total: ${sanitized.length})';
+    }
+    return sanitized;
   }
 }

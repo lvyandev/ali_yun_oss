@@ -147,17 +147,55 @@ class OSSClient
   /// 当调用方通过 [OSSConfig.dio] 传入自定义 Dio 时，生命周期由调用方管理。
   final bool _ownsDio;
 
-  /// 服务器时间与本机时钟的偏移量（`serverTime - localUtcTime`），默认 [Duration.zero]。
+  /// 允许自动校准的最大时钟偏移上限（±7 天），防止畸形或伪造 `Date` 响应头污染客户端时钟。
+  static const Duration maxClockOffset = Duration(days: 7);
+
+  /// HEAD 请求无响应体时判定 `403` 可能由时钟偏移导致的最小时间差阈值（5 分钟）。
+  static const Duration _headClockSkewThreshold = Duration(minutes: 5);
+
+  /// 跨客户端共享时钟偏移缓存的最大端点数，避免无界增长。
+  static const int _maxClockOffsetCacheEntries = 256;
+
+  /// 按规范化 endpoint 共享的服务器时钟偏移缓存（`serverTime - localUtcTime`）。
   ///
-  /// 当启用 [OSSConfig.enableClockSkewRetry] 且请求收到 `403 RequestTimeTooSkewed`
-  /// 伴随有效 HTTP `Date` 响应头时自动校准，供后续请求复用。
-  Duration _clockOffset = Duration.zero;
+  /// 避免 STS 临时凭证轮换重建 [OSSClient] 时丢失已校准的时钟偏移量。
+  static final Map<String, Duration> _sharedClockOffsets = <String, Duration>{};
+
+  /// 清理跨实例共享的时钟偏移校准缓存（主要用于测试隔离或手动重置）。
+  ///
+  /// 当提供 [endpoint] 时仅清理对应规范化端点的缓存；否则清空全部缓存。
+  static void clearClockOffsetCache([String? endpoint]) {
+    if (endpoint == null) {
+      _sharedClockOffsets.clear();
+      return;
+    }
+    _sharedClockOffsets.remove(
+      OSSConfig.normalizeEndpoint(endpoint).toLowerCase(),
+    );
+  }
+
+  static void _saveSharedClockOffset(String endpointKey, Duration offset) {
+    if (_sharedClockOffsets.containsKey(endpointKey)) {
+      _sharedClockOffsets.remove(endpointKey);
+    } else if (_sharedClockOffsets.length >= _maxClockOffsetCacheEntries) {
+      _sharedClockOffsets.remove(_sharedClockOffsets.keys.first);
+    }
+    _sharedClockOffsets[endpointKey] = offset;
+  }
+
+  String get _clockOffsetCacheKey =>
+      OSSConfig.normalizeEndpoint(config.endpoint).toLowerCase();
 
   /// 当前客户端记录的服务器时钟偏移量（`serverTime - localUtcTime`）。
-  Duration get clockOffset => _clockOffset;
+  ///
+  /// 当 [OSSConfig.enableClockSkewRetry] 开启时，按规范化 endpoint 在同端点
+  /// [OSSClient] 实例间自动共享校准结果；关闭时固定返回 [Duration.zero]。
+  Duration get clockOffset => config.enableClockSkewRetry
+      ? (_sharedClockOffsets[_clockOffsetCacheKey] ?? Duration.zero)
+      : Duration.zero;
 
-  /// 经 [_clockOffset] 校准后的当前 UTC 时间。
-  DateTime get currentUtcTime => DateTime.now().toUtc().add(_clockOffset);
+  /// 经 [clockOffset] 校准后的当前 UTC 时间。
+  DateTime get currentUtcTime => DateTime.now().toUtc().add(clockOffset);
 
   /// 获取请求管理器实例
   ///
@@ -291,9 +329,9 @@ class OSSClient
     }
 
     if (config.enableLogInterceptor) {
-      dio.interceptors.add(
-        const OSSLogInterceptor(requestBody: true, responseBody: true),
-      );
+      // 默认不打印 requestBody/responseBody，降低敏感正文泄露风险；
+      // 如确需调试正文，可通过 config.interceptors 显式注入自定义 OSSLogInterceptor。
+      dio.interceptors.add(const OSSLogInterceptor());
     }
     if (config.interceptors != null && config.interceptors!.isNotEmpty) {
       dio.interceptors.addAll(config.interceptors!);
@@ -573,12 +611,20 @@ class OSSClient
     // 构建标准化的头部 Map（全部小写键）
     final Map<String, dynamic> normalizedHeaders = <String, dynamic>{};
     baseHeaders.forEach((String key, dynamic value) {
-      normalizedHeaders[key.toLowerCase()] = value;
+      final String lowerKey = key.toLowerCase();
+      // 浏览器 Fetch/XHR 规范禁止手动设置 Host / Date / Content-Length。
+      if (isWeb &&
+          (lowerKey == 'content-length' ||
+              lowerKey == 'host' ||
+              lowerKey == 'date')) {
+        return;
+      }
+      normalizedHeaders[lowerKey] = value;
     });
 
     // 确保必要的头部存在
     normalizedHeaders['content-type'] = contentType;
-    if (contentLength != null) {
+    if (contentLength != null && !isWeb) {
       normalizedHeaders['content-length'] = contentLength;
     }
     normalizedHeaders['x-oss-date'] = date;
@@ -600,7 +646,7 @@ class OSSClient
       );
     }
 
-    // 调用签名策略
+    // 调用签名策略（Web 下不传递 contentLength，避免底层策略写回 Forbidden Header）
     return signStrategy.signHeaders(
       method: method,
       uri: uri,
@@ -608,13 +654,14 @@ class OSSClient
       fileKey: normalizedKey,
       headers: normalizedHeaders,
       contentType: contentType,
-      contentLength: contentLength,
+      contentLength: isWeb ? null : contentLength,
       dateTime: now,
     );
   }
 
-  /// 检查异常是否为 OSS `403 RequestTimeTooSkewed`；若开启时钟偏移自愈且响应包含合法
-  /// HTTP `Date` 头，则更新 [_clockOffset] 并返回 `true`。
+  /// 检查异常是否由时钟偏移导致（`403 RequestTimeTooSkewed`，或 HEAD 403 且 `Date`
+  /// 头与当前签名时钟偏差超过 5 分钟）；若开启时钟偏移自愈且偏移量处于 [maxClockOffset]
+  /// 合理范围内，则按规范化 endpoint 写入共享校准缓存并返回 `true`。
   bool tryAdjustClockOffsetFromError(Object error) {
     if (!config.enableClockSkewRetry) {
       return false;
@@ -632,27 +679,12 @@ class OSSClient
       return false;
     }
 
-    if (response?.statusCode != 403) {
-      return false;
-    }
-
-    bool isSkewed = ossErrorCode == 'RequestTimeTooSkewed';
-    if (!isSkewed) {
-      final dynamic data = response!.data;
-      if (data is String) {
-        isSkewed = data.contains('RequestTimeTooSkewed');
-      } else if (data is List<int> && data.isNotEmpty) {
-        isSkewed = utf8
-            .decode(data, allowMalformed: true)
-            .contains('RequestTimeTooSkewed');
-      }
-    }
-    if (!isSkewed) {
+    if (response == null || response.statusCode != 403) {
       return false;
     }
 
     final String? dateHeader =
-        response!.headers.value('date') ?? response.headers.value('Date');
+        response.headers.value('date') ?? response.headers.value('Date');
     if (dateHeader == null || dateHeader.trim().isEmpty) {
       return false;
     }
@@ -662,10 +694,47 @@ class OSSClient
       return false;
     }
 
-    _clockOffset = serverTime.difference(DateTime.now().toUtc());
+    bool isSkewed = ossErrorCode == 'RequestTimeTooSkewed';
+    if (!isSkewed) {
+      final dynamic data = response.data;
+      if (data is String) {
+        isSkewed = data.contains('RequestTimeTooSkewed');
+      } else if (data is List<int> && data.isNotEmpty) {
+        isSkewed = utf8
+            .decode(data, allowMalformed: true)
+            .contains('RequestTimeTooSkewed');
+      }
+    }
+    if (!isSkewed) {
+      final String requestMethod =
+          response.requestOptions.method.trim().toUpperCase();
+      final bool isHeadWithoutBodyCode = requestMethod == 'HEAD' &&
+          (ossErrorCode == null || ossErrorCode.isEmpty);
+      if (isHeadWithoutBodyCode &&
+          serverTime.difference(currentUtcTime).abs() >
+              _headClockSkewThreshold) {
+        isSkewed = true;
+      }
+    }
+    if (!isSkewed) {
+      return false;
+    }
+
+    final Duration candidateOffset =
+        serverTime.difference(DateTime.now().toUtc());
+    if (candidateOffset.abs() > maxClockOffset) {
+      log(
+        '忽略超出合理范围(±${maxClockOffset.inDays}天)的 OSS 时钟偏移响应头: '
+        '${candidateOffset.inSeconds}s (serverDate: $dateHeader)',
+        level: 900,
+      );
+      return false;
+    }
+
+    _saveSharedClockOffset(_clockOffsetCacheKey, candidateOffset);
     log(
-      '检测到 OSS RequestTimeTooSkewed，已自动校准时钟偏移: '
-      '${_clockOffset.inSeconds}s (serverDate: $dateHeader)',
+      '检测到 OSS 时钟偏移，已自动校准偏移量: '
+      '${candidateOffset.inSeconds}s (endpoint: $_clockOffsetCacheKey, serverDate: $dateHeader)',
       level: 800,
     );
     return true;
@@ -674,7 +743,7 @@ class OSSClient
   /// 执行支持时钟偏移自愈的单次重试包装器。
   ///
   /// 若 [explicitDateTime] 为 `null` 且启用 [OSSConfig.enableClockSkewRetry]，
-  /// 在收到 `403 RequestTimeTooSkewed` 且响应含有效 `Date` 头时更新 [_clockOffset]
+  /// 在收到时钟偏移导致的 `403` 且响应含有效 `Date` 头时更新共享时钟偏移缓存
   /// 并重新调用 [requestBuilder]（以重新签发请求头）单次重试。
   Future<T> runWithClockSkewRetry<T>(
     Future<T> Function() requestBuilder, {

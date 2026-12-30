@@ -1,5 +1,5 @@
-/// 当前是否运行在 Web / Wasm 浏览器环境。
-const bool isWeb = true;
+/// 当前编译目标是否为 Web / Wasm 浏览器环境。
+const bool isWebPlatform = true;
 
 /// Web / WASM 平台的本地文件类型占位桩。
 ///

@@ -273,14 +273,20 @@ class AliOssV4SignUtils {
     // 1. 处理时间相关参数
     final DateTime now = (dateTime ?? DateTime.now()).toUtc();
     final String signTime = '${DateFormatter.formatYYYYMMDDTHHMMSS(now)}Z';
+    // 根据是否启用CNAME选择不同的Host头构造方式
+    final String hostHeader = cname ? endpoint : '$bucket.$endpoint';
 
     // 2. 更新标准请求头
     result['x-oss-date'] = signTime;
-    // 根据是否启用CNAME选择不同的Host头构造方式
-    result['Host'] = cname ? endpoint : '$bucket.$endpoint';
     result['x-oss-content-sha256'] = 'UNSIGNED-PAYLOAD';
     if (!isWeb) {
+      result['Host'] = hostHeader;
       result['Date'] = DateFormatter.formatHttpDate(now);
+    } else {
+      // 浏览器 Fetch/XHR 禁止手动设置 Host / Date / Content-Length，避免 Forbidden Header 报错
+      result.removeWhere(
+        (String k, dynamic _) => k.toLowerCase() == 'content-length',
+      );
     }
 
     // 3. 添加安全令牌头（如果有）
@@ -288,7 +294,10 @@ class AliOssV4SignUtils {
       result['x-oss-security-token'] = securityToken;
     }
 
-    // 4. 构建签名
+    // 4. 构建签名：Web 下仍将 host 纳入规范头参与签名计算，但不写入最终 HTTP headers Map
+    final Map<String, dynamic> headersForSign = isWeb
+        ? <String, dynamic>{...result, 'Host': hostHeader}
+        : result;
     final String auth = signature(
       accessKeyId: accessKeyId,
       accessKeySecret: accessKeySecret,
@@ -298,7 +307,7 @@ class AliOssV4SignUtils {
       bucket: bucket,
       key: key,
       uri: uri,
-      headers: result,
+      headers: headersForSign,
       cname: cname,
       additionalHeaders: additionalHeaders,
       securityToken: securityToken,
@@ -370,8 +379,10 @@ class AliOssV4SignUtils {
   /// 构建 V4 规范查询字符串。
   ///
   /// 阿里云 OSS V4 要求先按官方 UriEncode 规则编码 key/value，再按编码后的
-  /// `key=value` 片段字典序排序。不能先按原始中文或特殊字符排序，否则在
-  /// query 含中文、空格、括号等字符时会和服务端计算结果不一致。
+  /// `(encodedKey, encodedValue)` 二元组字典序排序（先比较 `encodedKey`，
+  /// 键相等时再比较 `encodedValue`），最后再拼接为 `key` 或 `key=value`。
+  /// 若先拼接再排序，会因 `'-'(45) < '='(61)` 等字符顺序导致 `a=1` 与 `a-b=2`
+  /// 排序错误并引发 403 签名不匹配。
   ///
   /// 参数：
   /// - [uri] 包含查询参数的 URI 对象
@@ -384,27 +395,43 @@ class AliOssV4SignUtils {
       return '';
     }
 
-    final List<String> params = <String>[];
+    final List<({String key, String value})> entries =
+        <({String key, String value})>[];
 
-    for (final String key in queryParams.keys) {
-      final String encodedKey = _ossUriEncode(key);
-
-      // 处理每个值
-      for (final String value in queryParams[key] ?? <String>[]) {
-        final String encodedValue = value.isEmpty ? '' : _ossUriEncode(value);
-
-        // 构建参数字符串
-        if (encodedValue.isEmpty) {
-          params.add(encodedKey);
-        } else {
-          params.add('$encodedKey=$encodedValue');
+    for (final MapEntry<String, List<String>> entry in queryParams.entries) {
+      final String encodedKey = _ossUriEncode(entry.key);
+      final List<String> values = entry.value;
+      if (values.isEmpty) {
+        entries.add((key: encodedKey, value: ''));
+      } else {
+        for (final String value in values) {
+          final String encodedValue =
+              value.isEmpty ? '' : _ossUriEncode(value);
+          entries.add((key: encodedKey, value: encodedValue));
         }
       }
     }
 
-    // 对已经编码完成的片段排序，保持和 OSS 服务端 CanonicalQueryString 一致。
-    params.sort();
-    return params.join('&');
+    // 与 _buildQueryString 及 OSS V4 规范一致：先比 encodedKey，再比 encodedValue。
+    entries.sort(
+      (
+        ({String key, String value}) a,
+        ({String key, String value}) b,
+      ) {
+        final int keyCompare = a.key.compareTo(b.key);
+        if (keyCompare != 0) {
+          return keyCompare;
+        }
+        return a.value.compareTo(b.value);
+      },
+    );
+
+    return entries
+        .map(
+          (({String key, String value}) e) =>
+              e.value.isEmpty ? e.key : '${e.key}=${e.value}',
+        )
+        .join('&');
   }
 
   /// 构建规范头列表
