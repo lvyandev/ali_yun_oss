@@ -3,6 +3,7 @@ import 'dart:developer';
 
 import 'package:dart_aliyun_oss/src/client/impl/delete_object_impl.dart';
 import 'package:dart_aliyun_oss/src/config/config.dart';
+import 'package:dart_aliyun_oss/src/exceptions/exceptions.dart';
 import 'package:dart_aliyun_oss/src/interfaces/service.dart';
 import 'package:dart_aliyun_oss/src/interfaces/sign_strategy.dart';
 import 'package:dart_aliyun_oss/src/models/models.dart';
@@ -146,6 +147,18 @@ class OSSClient
   /// 当调用方通过 [OSSConfig.dio] 传入自定义 Dio 时，生命周期由调用方管理。
   final bool _ownsDio;
 
+  /// 服务器时间与本机时钟的偏移量（`serverTime - localUtcTime`），默认 [Duration.zero]。
+  ///
+  /// 当启用 [OSSConfig.enableClockSkewRetry] 且请求收到 `403 RequestTimeTooSkewed`
+  /// 伴随有效 HTTP `Date` 响应头时自动校准，供后续请求复用。
+  Duration _clockOffset = Duration.zero;
+
+  /// 当前客户端记录的服务器时钟偏移量（`serverTime - localUtcTime`）。
+  Duration get clockOffset => _clockOffset;
+
+  /// 经 [_clockOffset] 校准后的当前 UTC 时间。
+  DateTime get currentUtcTime => DateTime.now().toUtc().add(_clockOffset);
+
   /// 获取请求管理器实例
   ///
   /// 提供对请求管理器的访问,允许在客户端外部管理请求。
@@ -265,11 +278,16 @@ class OSSClient
         ),
       );
     } else {
-      // 派生独立 Dio 实例复用宿主配置与连接适配器，避免向调用方共享 Dio.interceptors 注入副作用。
+      // 派生独立 Dio 实例，仅复用外部连接适配器与基础超时配置，绝不自动继承
+      // externalDio.interceptors（防止宿主业务拦截器污染 OSS 签名或泄漏内部头）。
       final Dio externalDio = config.dio!;
-      dio = Dio(externalDio.options.copyWith())
-        ..httpClientAdapter = externalDio.httpClientAdapter
-        ..interceptors.addAll(externalDio.interceptors);
+      dio = Dio(
+        BaseOptions(
+          connectTimeout: externalDio.options.connectTimeout ?? connectTimeout,
+          receiveTimeout: externalDio.options.receiveTimeout ?? receiveTimeout,
+          sendTimeout: externalDio.options.sendTimeout ?? sendTimeout,
+        ),
+      )..httpClientAdapter = externalDio.httpClientAdapter;
     }
 
     if (config.enableLogInterceptor) {
@@ -519,7 +537,7 @@ class OSSClient
     // 准备参数
     final String bucket = bucketName ?? params?.bucketName ?? config.bucketName;
     final String normalizedKey = OSSUtils.normalizeObjectKey(fileKey);
-    final DateTime now = dateTime ?? params?.dateTime ?? DateTime.now().toUtc();
+    final DateTime now = dateTime ?? params?.dateTime ?? currentUtcTime;
     final String date = DateFormatter.formatHttpDate(now);
 
     // 合并查询参数。这里必须复制调用方传入的 Map，避免在添加 params.queryParameters
@@ -593,5 +611,85 @@ class OSSClient
       contentLength: contentLength,
       dateTime: now,
     );
+  }
+
+  /// 检查异常是否为 OSS `403 RequestTimeTooSkewed`；若开启时钟偏移自愈且响应包含合法
+  /// HTTP `Date` 头，则更新 [_clockOffset] 并返回 `true`。
+  bool tryAdjustClockOffsetFromError(Object error) {
+    if (!config.enableClockSkewRetry) {
+      return false;
+    }
+
+    Response<dynamic>? response;
+    String? ossErrorCode;
+    if (error is OSSException) {
+      response = error.response;
+      ossErrorCode = error.ossErrorCode;
+    } else if (error is DioException) {
+      response = error.response;
+      ossErrorCode = OSSException.fromDioException(error).ossErrorCode;
+    } else {
+      return false;
+    }
+
+    if (response?.statusCode != 403) {
+      return false;
+    }
+
+    bool isSkewed = ossErrorCode == 'RequestTimeTooSkewed';
+    if (!isSkewed) {
+      final dynamic data = response!.data;
+      if (data is String) {
+        isSkewed = data.contains('RequestTimeTooSkewed');
+      } else if (data is List<int> && data.isNotEmpty) {
+        isSkewed = utf8
+            .decode(data, allowMalformed: true)
+            .contains('RequestTimeTooSkewed');
+      }
+    }
+    if (!isSkewed) {
+      return false;
+    }
+
+    final String? dateHeader =
+        response!.headers.value('date') ?? response.headers.value('Date');
+    if (dateHeader == null || dateHeader.trim().isEmpty) {
+      return false;
+    }
+
+    final DateTime? serverTime = DateFormatter.parseHttpDate(dateHeader);
+    if (serverTime == null) {
+      return false;
+    }
+
+    _clockOffset = serverTime.difference(DateTime.now().toUtc());
+    log(
+      '检测到 OSS RequestTimeTooSkewed，已自动校准时钟偏移: '
+      '${_clockOffset.inSeconds}s (serverDate: $dateHeader)',
+      level: 800,
+    );
+    return true;
+  }
+
+  /// 执行支持时钟偏移自愈的单次重试包装器。
+  ///
+  /// 若 [explicitDateTime] 为 `null` 且启用 [OSSConfig.enableClockSkewRetry]，
+  /// 在收到 `403 RequestTimeTooSkewed` 且响应含有效 `Date` 头时更新 [_clockOffset]
+  /// 并重新调用 [requestBuilder]（以重新签发请求头）单次重试。
+  Future<T> runWithClockSkewRetry<T>(
+    Future<T> Function() requestBuilder, {
+    DateTime? explicitDateTime,
+  }) async {
+    if (explicitDateTime != null || !config.enableClockSkewRetry) {
+      return requestBuilder();
+    }
+    try {
+      return await requestBuilder();
+    } catch (error) {
+      if (tryAdjustClockOffsetFromError(error)) {
+        return requestBuilder();
+      }
+      rethrow;
+    }
   }
 }

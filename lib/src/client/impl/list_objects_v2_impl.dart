@@ -85,27 +85,28 @@ mixin ListBucketResultImpl on IOSSService {
         ...?updatedParams.options?.headers,
       };
 
-      // 创建签名头
-      final Map<String, dynamic> headers = client.createSignedHeaders(
-        method: 'GET',
-        fileKey: '',
-        baseHeaders: baseHeaders,
-        params: updatedParams,
-      );
-      final Options requestOptions = (params?.options ?? Options()).copyWith(
-        headers: headers,
-        responseType: ResponseType.plain,
-      );
-
       final Response<dynamic> response;
       try {
-        response = await client.requestHandler.sendRequest(
-          uri: uri,
-          method: 'GET',
-          options: requestOptions,
-          cancelToken: cancelToken,
-          onReceiveProgress: params?.onReceiveProgress,
-          onSendProgress: params?.onSendProgress,
+        response = await client.runWithClockSkewRetry(
+          () {
+            final Map<String, dynamic> headers = client.createSignedHeaders(
+              method: 'GET',
+              fileKey: '',
+              baseHeaders: baseHeaders,
+              params: updatedParams,
+            );
+            final Options requestOptions = (params?.options ?? Options())
+                .copyWith(headers: headers, responseType: ResponseType.plain);
+            return client.requestHandler.sendRequest(
+              uri: uri,
+              method: 'GET',
+              options: requestOptions,
+              cancelToken: cancelToken,
+              onReceiveProgress: params?.onReceiveProgress,
+              onSendProgress: params?.onSendProgress,
+            );
+          },
+          explicitDateTime: updatedParams.dateTime,
         );
       } catch (e, stackTrace) {
         if (e is OSSException) {

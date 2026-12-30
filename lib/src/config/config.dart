@@ -31,6 +31,8 @@ class OSSConfig {
   /// - [enableLogInterceptor] 是否启用日志拦截器,默认为false
   /// - [interceptors] 可选的自定义拦截器列表
   /// - [maxConcurrency] 分片上传的最大并发数,默认为5
+  /// - [enableClockSkewRetry] 遇到 `403 RequestTimeTooSkewed` 时是否根据响应 `Date`
+  ///   头自动校准客户端时钟偏移并单次重试，默认为 true
   const OSSConfig({
     required this.accessKeyIdProvider,
     required this.accessKeySecretProvider,
@@ -43,6 +45,7 @@ class OSSConfig {
     this.enableLogInterceptor = false,
     this.interceptors,
     this.maxConcurrency = 5,
+    this.enableClockSkewRetry = true,
   })  : _endpoint = endpoint,
         _isStatic = false,
         _staticAccessKeyId = null,
@@ -66,6 +69,7 @@ class OSSConfig {
   /// - [enableLogInterceptor] 是否启用日志拦截器,默认为false
   /// - [interceptors] 可选的自定义拦截器列表
   /// - [maxConcurrency] 分片上传的最大并发数,默认为5
+  /// - [enableClockSkewRetry] 遇到 `403 RequestTimeTooSkewed` 时是否自动校准时钟偏移并重试，默认为 true
   OSSConfig.static({
     required String accessKeyId,
     required String accessKeySecret,
@@ -78,6 +82,7 @@ class OSSConfig {
     this.enableLogInterceptor = false,
     this.interceptors,
     this.maxConcurrency = 5,
+    this.enableClockSkewRetry = true,
   })  : accessKeyIdProvider = (() => accessKeyId),
         accessKeySecretProvider = (() => accessKeySecret),
         securityTokenProvider =
@@ -184,6 +189,10 @@ class OSSConfig {
         defaultValue: false,
       ),
       maxConcurrency: optionalPositiveInt('maxConcurrency', defaultValue: 5),
+      enableClockSkewRetry: optionalBool(
+        'enableClockSkewRetry',
+        defaultValue: true,
+      ),
     );
   }
 
@@ -311,26 +320,34 @@ class OSSConfig {
   /// 例如：'cn-hangzhou'、'cn-beijing'等
   final String region;
 
+  /// 遇到 OSS `403 RequestTimeTooSkewed` 时是否根据响应 `Date` 头自动校准时钟偏移并单次重试
+  final bool enableClockSkewRetry;
+
   /// 将配置转换为 JSON 格式
   ///
-  /// 这在需要将配置保存到文件或发送到远程服务时非常有用。
+  /// 出于安全考虑，默认（[includeSecrets] 为 `false`）会对敏感凭据做脱敏处理，
+  /// 将 `accessKeySecret` 与非空 `securityToken` 替换为 `'***'`，防止日志或配置转储泄漏密钥。
+  /// 当明确需要完整凭据用于持久化或 [OSSConfig.fromJson] 往返时，请显式传入
+  /// `includeSecrets: true`。
   ///
   /// 返回一个包含配置数据的 Map
-  Map<String, dynamic> toJson() {
+  Map<String, dynamic> toJson({bool includeSecrets = false}) {
+    final String? token = securityToken;
     final Map<String, dynamic> json = <String, dynamic>{
       'accessKeyId': accessKeyId,
-      'accessKeySecret': accessKeySecret,
+      'accessKeySecret': includeSecrets ? accessKeySecret : '***',
       'bucketName': bucketName,
       'endpoint': endpoint,
       'region': region,
       'cname': cname,
       'enableLogInterceptor': enableLogInterceptor,
       'maxConcurrency': maxConcurrency,
+      'enableClockSkewRetry': enableClockSkewRetry,
     };
 
     // 只有当 securityToken 不为 null 时才添加到 JSON 中
-    if (securityToken != null) {
-      json['securityToken'] = securityToken;
+    if (token != null) {
+      json['securityToken'] = includeSecrets ? token : '***';
     }
 
     return json;
@@ -358,6 +375,7 @@ class OSSConfig {
     String region = 'cn-hangzhou',
     String? securityToken,
     bool cname = false,
+    bool enableClockSkewRetry = true,
   }) {
     return OSSConfig.static(
       accessKeyId: accessKeyId,
@@ -368,6 +386,7 @@ class OSSConfig {
       securityToken: securityToken,
       cname: cname,
       maxConcurrency: 3,
+      enableClockSkewRetry: enableClockSkewRetry,
     );
   }
 
@@ -408,6 +427,7 @@ class OSSConfig {
     bool? enableLogInterceptor,
     List<Interceptor>? interceptors,
     int? maxConcurrency,
+    bool? enableClockSkewRetry,
   }) {
     final bool hasProviderOverride = accessKeyIdProvider != null ||
         accessKeySecretProvider != null ||
@@ -427,6 +447,8 @@ class OSSConfig {
             enableLogInterceptor ?? this.enableLogInterceptor,
         interceptors: interceptors ?? this.interceptors,
         maxConcurrency: maxConcurrency ?? this.maxConcurrency,
+        enableClockSkewRetry:
+            enableClockSkewRetry ?? this.enableClockSkewRetry,
       );
     }
 
@@ -449,6 +471,7 @@ class OSSConfig {
       enableLogInterceptor: enableLogInterceptor ?? this.enableLogInterceptor,
       interceptors: interceptors ?? this.interceptors,
       maxConcurrency: maxConcurrency ?? this.maxConcurrency,
+      enableClockSkewRetry: enableClockSkewRetry ?? this.enableClockSkewRetry,
     );
   }
 
@@ -497,7 +520,8 @@ class OSSConfig {
         'cname: $cname, '
         '$securityTokenStr'
         'enableLogInterceptor: $enableLogInterceptor, '
-        'maxConcurrency: $maxConcurrency)';
+        'maxConcurrency: $maxConcurrency, '
+        'enableClockSkewRetry: $enableClockSkewRetry)';
   }
 
   @override
@@ -515,7 +539,8 @@ class OSSConfig {
         other.region != region ||
         other.cname != cname ||
         other.enableLogInterceptor != enableLogInterceptor ||
-        other.maxConcurrency != maxConcurrency) {
+        other.maxConcurrency != maxConcurrency ||
+        other.enableClockSkewRetry != enableClockSkewRetry) {
       return false;
     }
 
@@ -547,6 +572,7 @@ class OSSConfig {
         cname,
         enableLogInterceptor,
         maxConcurrency,
+        enableClockSkewRetry,
       );
     }
     return Object.hash(
@@ -560,6 +586,7 @@ class OSSConfig {
       cname,
       enableLogInterceptor,
       maxConcurrency,
+      enableClockSkewRetry,
     );
   }
 }

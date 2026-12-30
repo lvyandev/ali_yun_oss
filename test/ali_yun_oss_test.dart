@@ -98,8 +98,15 @@ void main() {
         maxConcurrency: 8,
       );
 
-      // 转换为 JSON
-      final Map<String, dynamic> json = originalConfig.toJson();
+      // 转换为 JSON（默认脱敏敏感凭据）
+      final Map<String, dynamic> redactedJson = originalConfig.toJson();
+      expect(redactedJson['accessKeyId'], 'test-key-id');
+      expect(redactedJson['accessKeySecret'], '***');
+      expect(redactedJson.containsKey('securityToken'), isFalse);
+
+      // 显式导出完整凭据用于持久化往返
+      final Map<String, dynamic> json =
+          originalConfig.toJson(includeSecrets: true);
 
       // 验证 JSON 内容
       expect(json['endpoint'], 'oss-cn-hangzhou.aliyuncs.com');
@@ -140,8 +147,14 @@ void main() {
         securityToken: 'test-security-token',
       );
 
-      // 转换为 JSON
-      final Map<String, dynamic> jsonWithToken = configWithToken.toJson();
+      // 默认脱敏 securityToken
+      final Map<String, dynamic> redactedWithToken = configWithToken.toJson();
+      expect(redactedWithToken['accessKeySecret'], '***');
+      expect(redactedWithToken['securityToken'], '***');
+
+      // 显式导出完整 JSON
+      final Map<String, dynamic> jsonWithToken =
+          configWithToken.toJson(includeSecrets: true);
 
       // 验证 JSON 内容
       expect(jsonWithToken['securityToken'], 'test-security-token');

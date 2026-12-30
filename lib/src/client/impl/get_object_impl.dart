@@ -70,28 +70,27 @@ mixin GetObjectImpl on IOSSService {
         ...?updatedParams.options?.headers, // 使用空安全展开运算符
       };
 
-      // Access private method via the casted client instance
-      final Map<String, dynamic> headers = client.createSignedHeaders(
-        method: 'GET',
-        fileKey: normalizedKey,
-        baseHeaders: baseHeaders,
-        params: updatedParams,
-      );
-
-      final Options requestOptions = (params?.options ?? Options()).copyWith(
-        headers: headers,
-        responseType: ResponseType.bytes,
-      );
-
       try {
-        final Response<dynamic> response =
-            await client.requestHandler.sendRequest(
-          uri: uri,
-          method: 'GET',
-          options: requestOptions,
-          cancelToken: cancelToken,
-          onReceiveProgress: params?.onReceiveProgress,
-          onSendProgress: params?.onSendProgress,
+        final Response<dynamic> response = await client.runWithClockSkewRetry(
+          () {
+            final Map<String, dynamic> headers = client.createSignedHeaders(
+              method: 'GET',
+              fileKey: normalizedKey,
+              baseHeaders: baseHeaders,
+              params: updatedParams,
+            );
+            final Options requestOptions = (params?.options ?? Options())
+                .copyWith(headers: headers, responseType: ResponseType.bytes);
+            return client.requestHandler.sendRequest(
+              uri: uri,
+              method: 'GET',
+              options: requestOptions,
+              cancelToken: cancelToken,
+              onReceiveProgress: params?.onReceiveProgress,
+              onSendProgress: params?.onSendProgress,
+            );
+          },
+          explicitDateTime: updatedParams.dateTime,
         );
 
         return response;
@@ -156,32 +155,35 @@ mixin GetObjectImpl on IOSSService {
         ...?updatedParams.options?.headers, // 使用空安全展开运算符
       };
 
-      // Access private method via the casted client instance
-      final Map<String, dynamic> headers = client.createSignedHeaders(
-        method: 'HEAD',
-        fileKey: normalizedKey,
-        baseHeaders: baseHeaders,
-        params: updatedParams,
-      );
-
-      final Options requestOptions = (params?.options ?? Options()).copyWith(
-        headers: headers,
-        responseType: ResponseType.plain,
-        validateStatus: (int? status) {
-          status = status ?? 0;
-          return status == 404 || (status >= 200 && status < 300);
-        },
-      );
-
       final Response<dynamic> response;
       try {
-        response = await client.requestHandler.sendRequest(
-          uri: uri,
-          method: 'HEAD',
-          options: requestOptions,
-          cancelToken: cancelToken,
-          onReceiveProgress: params?.onReceiveProgress,
-          onSendProgress: params?.onSendProgress,
+        response = await client.runWithClockSkewRetry(
+          () {
+            final Map<String, dynamic> headers = client.createSignedHeaders(
+              method: 'HEAD',
+              fileKey: normalizedKey,
+              baseHeaders: baseHeaders,
+              params: updatedParams,
+            );
+            final Options requestOptions = (params?.options ?? Options())
+                .copyWith(
+              headers: headers,
+              responseType: ResponseType.plain,
+              validateStatus: (int? status) {
+                status = status ?? 0;
+                return status == 404 || (status >= 200 && status < 300);
+              },
+            );
+            return client.requestHandler.sendRequest(
+              uri: uri,
+              method: 'HEAD',
+              options: requestOptions,
+              cancelToken: cancelToken,
+              onReceiveProgress: params?.onReceiveProgress,
+              onSendProgress: params?.onSendProgress,
+            );
+          },
+          explicitDateTime: updatedParams.dateTime,
         );
       } catch (e, stackTrace) {
         if (e is OSSException) {
@@ -272,27 +274,31 @@ mixin GetObjectImpl on IOSSService {
           ...?updatedParams.options?.headers,
         };
 
-        final Map<String, dynamic> headers = client.createSignedHeaders(
-          method: 'GET',
-          fileKey: normalizedKey,
-          baseHeaders: baseHeaders,
-          params: updatedParams,
-        );
-
-        final Options requestOptions = (params?.options ?? Options()).copyWith(
-          headers: headers,
-          responseType: ResponseType.stream,
-        );
-
         final Response<dynamic> response;
         try {
-          response = await client.requestHandler.sendRequest(
-            uri: uri,
-            method: 'GET',
-            options: requestOptions,
-            cancelToken: cancelToken,
-            onReceiveProgress: params?.onReceiveProgress,
-            onSendProgress: params?.onSendProgress,
+          response = await client.runWithClockSkewRetry(
+            () {
+              final Map<String, dynamic> headers = client.createSignedHeaders(
+                method: 'GET',
+                fileKey: normalizedKey,
+                baseHeaders: baseHeaders,
+                params: updatedParams,
+              );
+              final Options requestOptions = (params?.options ?? Options())
+                  .copyWith(
+                headers: headers,
+                responseType: ResponseType.stream,
+              );
+              return client.requestHandler.sendRequest(
+                uri: uri,
+                method: 'GET',
+                options: requestOptions,
+                cancelToken: cancelToken,
+                onReceiveProgress: params?.onReceiveProgress,
+                onSendProgress: params?.onSendProgress,
+              );
+            },
+            explicitDateTime: updatedParams.dateTime,
           );
         } catch (e, stackTrace) {
           if (e is OSSException) {

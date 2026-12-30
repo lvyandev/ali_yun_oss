@@ -110,6 +110,7 @@ mixin SignedUrlImpl on IOSSService {
     final String endpoint = client.config.endpoint;
     final String? securityToken = client.config.securityToken;
     final bool cname = client.config.cname;
+    final DateTime effectiveDateTime = dateTime ?? client.currentUtcTime;
 
     // 根据签名算法选择不同的实现
     if (isV1Signature) {
@@ -125,7 +126,7 @@ mixin SignedUrlImpl on IOSSService {
         cname: cname,
         ossHeaders: headers,
         securityToken: securityToken,
-        dateTime: dateTime,
+        dateTime: effectiveDateTime,
         queryParameters: queryParameters,
       );
       return uri.toString();
@@ -150,7 +151,7 @@ mixin SignedUrlImpl on IOSSService {
         headers: headers,
         additionalHeaders: additionalHeaders,
         securityToken: securityToken,
-        dateTime: dateTime,
+        dateTime: effectiveDateTime,
         queryParameters: queryParameters,
       );
       return uri.toString();

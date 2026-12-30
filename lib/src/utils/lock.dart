@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 
 /// 一个简单的互斥锁实现,用于保护共享资源的访问。
 ///
@@ -27,8 +28,8 @@ class Lock {
   /// 当前锁的状态
   bool _locked = false;
 
-  /// 等待获取锁的队列
-  final List<Completer<void>> _waitQueue = <Completer<void>>[];
+  /// 等待获取锁的队列（使用 [Queue] 保证 O(1) 入队与出队）
+  final Queue<Completer<void>> _waitQueue = Queue<Completer<void>>();
 
   /// 在锁的保护下执行函数。
   ///
@@ -58,7 +59,7 @@ class Lock {
     }
 
     final Completer<void> completer = Completer<void>();
-    _waitQueue.add(completer);
+    _waitQueue.addLast(completer);
     return completer.future;
   }
 
@@ -67,7 +68,7 @@ class Lock {
   /// 如果有等待的调用者,将唤醒队列中的第一个。
   void _release() {
     if (_waitQueue.isNotEmpty) {
-      final Completer<void> completer = _waitQueue.removeAt(0);
+      final Completer<void> completer = _waitQueue.removeFirst();
       completer.complete();
     } else {
       _locked = false;

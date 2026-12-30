@@ -62,28 +62,27 @@ mixin DeleteObjectImpl on IOSSService {
         ...?updatedParams.options?.headers, // 使用空安全展开运算符
       };
 
-      // Access private method via the casted client instance
-      final Map<String, dynamic> headers = client.createSignedHeaders(
-        method: 'DELETE',
-        fileKey: fileKey,
-        baseHeaders: baseHeaders,
-        params: updatedParams,
-      );
-
-      final Options requestOptions = (params?.options ?? Options()).copyWith(
-        headers: headers,
-        responseType: ResponseType.bytes,
-      );
-
       try {
-        final Response<dynamic> response =
-            await client.requestHandler.sendRequest(
-          uri: uri,
-          method: 'DELETE',
-          options: requestOptions,
-          cancelToken: cancelToken,
-          onReceiveProgress: params?.onReceiveProgress,
-          onSendProgress: params?.onSendProgress,
+        final Response<dynamic> response = await client.runWithClockSkewRetry(
+          () {
+            final Map<String, dynamic> headers = client.createSignedHeaders(
+              method: 'DELETE',
+              fileKey: fileKey,
+              baseHeaders: baseHeaders,
+              params: updatedParams,
+            );
+            final Options requestOptions = (params?.options ?? Options())
+                .copyWith(headers: headers, responseType: ResponseType.bytes);
+            return client.requestHandler.sendRequest(
+              uri: uri,
+              method: 'DELETE',
+              options: requestOptions,
+              cancelToken: cancelToken,
+              onReceiveProgress: params?.onReceiveProgress,
+              onSendProgress: params?.onSendProgress,
+            );
+          },
+          explicitDateTime: updatedParams.dateTime,
         );
 
         return response;

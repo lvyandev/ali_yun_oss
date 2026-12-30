@@ -53,7 +53,7 @@ class OSSLogInterceptor extends Interceptor {
   );
 
   static final RegExp _sensitiveHeaderLinePattern = RegExp(
-    r'\b(authorization|proxy-authorization|x-oss-security-token)\s*:\s*([^\r\n,;\}\]]+)',
+    r'''\b(authorization|proxy-authorization|x-oss-security-token)["']?\s*:\s*([^\r\n,;\}\]]+)''',
     caseSensitive: false,
   );
 

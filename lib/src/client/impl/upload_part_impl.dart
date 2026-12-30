@@ -97,28 +97,29 @@ mixin UploadPartImpl on IOSSService {
           ...(paramsWithQuery.options?.headers ?? <String, dynamic>{}),
         };
 
-        final Map<String, dynamic> headers = client.createSignedHeaders(
-          method: 'PUT',
-          fileKey: fileKey,
-          contentLength: partData.length,
-          baseHeaders: baseHeaders,
-          params: paramsWithQuery,
-        );
-
-        final Options requestOptions = (params?.options ?? Options()).copyWith(
-          headers: headers,
-        );
-
         try {
-          final Response<dynamic> response =
-              await client.requestHandler.sendRequest(
-            uri: uri,
-            method: 'PUT',
-            options: requestOptions,
-            data: Stream<List<int>>.fromIterable(<List<int>>[partData]),
-            cancelToken: cancelToken,
-            onReceiveProgress: params?.onReceiveProgress,
-            onSendProgress: params?.onSendProgress,
+          final Response<dynamic> response = await client.runWithClockSkewRetry(
+            () {
+              final Map<String, dynamic> headers = client.createSignedHeaders(
+                method: 'PUT',
+                fileKey: fileKey,
+                contentLength: partData.length,
+                baseHeaders: baseHeaders,
+                params: paramsWithQuery,
+              );
+              final Options requestOptions = (params?.options ?? Options())
+                  .copyWith(headers: headers);
+              return client.requestHandler.sendRequest(
+                uri: uri,
+                method: 'PUT',
+                options: requestOptions,
+                data: Stream<List<int>>.fromIterable(<List<int>>[partData]),
+                cancelToken: cancelToken,
+                onReceiveProgress: params?.onReceiveProgress,
+                onSendProgress: params?.onSendProgress,
+              );
+            },
+            explicitDateTime: paramsWithQuery.dateTime,
           );
 
           return response;

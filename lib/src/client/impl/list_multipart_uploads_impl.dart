@@ -91,30 +91,31 @@ mixin ListMultipartUploadsImpl on IOSSService {
           ...(paramsWithQuery.options?.headers ?? <String, dynamic>{}),
         };
 
-        // 创建签名 Headers
-        final Map<String, dynamic> headers = client.createSignedHeaders(
-          method: 'GET',
-          fileKey: '', // 操作针对 Bucket,fileKey 为空
-          baseHeaders: baseHeaders,
-          params: paramsWithQuery,
-        );
-
-        // 准备请求选项
-        final Options requestOptions = (params?.options ?? Options()).copyWith(
-          headers: headers,
-          responseType: ResponseType.plain, // 期望接收 XML 字符串
-        );
-
         try {
           // 发送 GET 请求
-          final Response<dynamic> response =
-              await client.requestHandler.sendRequest(
-            uri: uri,
-            method: 'GET',
-            options: requestOptions,
-            cancelToken: cancelToken,
-            onReceiveProgress: params?.onReceiveProgress,
-            onSendProgress: params?.onSendProgress,
+          final Response<dynamic> response = await client.runWithClockSkewRetry(
+            () {
+              final Map<String, dynamic> headers = client.createSignedHeaders(
+                method: 'GET',
+                fileKey: '', // 操作针对 Bucket,fileKey 为空
+                baseHeaders: baseHeaders,
+                params: paramsWithQuery,
+              );
+              final Options requestOptions = (params?.options ?? Options())
+                  .copyWith(
+                headers: headers,
+                responseType: ResponseType.plain, // 期望接收 XML 字符串
+              );
+              return client.requestHandler.sendRequest(
+                uri: uri,
+                method: 'GET',
+                options: requestOptions,
+                cancelToken: cancelToken,
+                onReceiveProgress: params?.onReceiveProgress,
+                onSendProgress: params?.onSendProgress,
+              );
+            },
+            explicitDateTime: paramsWithQuery.dateTime,
           );
 
           // 解析 XML 响应体

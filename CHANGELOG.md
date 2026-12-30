@@ -2,6 +2,12 @@
 
 [English](CHANGELOG.md) | [中文](CHANGELOG_zh.md)
 
+## 1.5.3 - 2026-12-30
+
+- **External `Dio` isolation & secret redaction**: When `OSSConfig.dio` is supplied, reuse only `externalDio.httpClientAdapter` and base timeout options without inheriting host `externalDio.interceptors` (preventing business auth/pre-handle interceptors from polluting OSS signatures or leaking internal headers); sanitize exception logs in `OSSRequestHandler` through `OSSLogInterceptor.sanitizeText` instead of passing raw `DioException` objects to `dart:developer` `log`; default `OSSConfig.toJson({bool includeSecrets = false})` to redacting `accessKeySecret` and `securityToken` as `'***'` (preserving plaintext only when `includeSecrets: true`).
+- **Full-lifecycle multipart STS refresh**: Generalize single-flight STS credential refresh via `_runWithStsRefresh` across `initiateMultipartUpload`, `listParts`, `_uploadPartWithRetry`, `completeMultipartUpload`, and `_abortUploadSafely` (recognizing `403` `SecurityTokenExpired`, `InvalidAccessKeyId`, and `SignatureDoesNotMatch`), preventing orphaned multipart parts when STS tokens expire mid-upload.
+- **Scalability, stream cancellation & clock-skew self-healing**: Replace `List.removeAt(0)` with `dart:collection` `Queue.removeFirst()` in `Semaphore` and `Lock` to eliminate $O(N^2)$ waiter queue overhead; replace `await for` in `multipartUploadFromStream` with a `StreamSubscription` + `CancelTokenLink` so cancelling a slow or stalled stream aborts immediately without hanging; switch `resumableUpload` and indexed multipart uploads to a fixed `maxConcurrency` worker pool instead of pre-allocating up to 10,000 closures/futures; add automatic `403 RequestTimeTooSkewed` clock-offset calibration and single retry using a pure-Dart RFC 1123 HTTP date parser (`DateFormatter.parseHttpDate`, Wasm/Web-safe, configurable via `OSSConfig.enableClockSkewRetry`, default `true`).
+
 ## 1.5.2 - 2026-12-29
 
 - **Multipart upload reliability & progress**: Add optional `partRetryCount` (default `2`) with cancellable exponential backoff for transient network/5xx/timeout part errors (failing immediately on cancellation or 4xx), aggregate real-time per-part `onSendProgress` via `partSentBytes`, skip redundant `listParts` RTT on fresh `resumableUpload` calls without an existing checkpoint, and add optional `onCredentialsExpired` STS refresh callback serialized across concurrent parts.

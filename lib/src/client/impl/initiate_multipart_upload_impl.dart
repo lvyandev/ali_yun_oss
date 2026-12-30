@@ -87,31 +87,32 @@ mixin InitiateMultipartUploadImpl on IOSSService {
           queryParameters: paramsWithQuery.queryParameters,
         );
 
-        final Map<String, dynamic> headers = client.createSignedHeaders(
-          method: 'POST',
-          bucketName: paramsWithQuery.bucketName,
-          fileKey: fileKey,
-          contentLength: 0,
-          baseHeaders: paramsWithQuery.options?.headers ?? <String, dynamic>{},
-          dateTime: paramsWithQuery.dateTime,
-          isV1Signature: paramsWithQuery.isV1Signature,
-          params: paramsWithQuery,
-        );
-
-        final Options requestOptions = (params?.options ?? Options()).copyWith(
-          headers: headers,
-          responseType: ResponseType.plain,
-        );
-
         try {
-          final Response<dynamic> response =
-              await client.requestHandler.sendRequest(
-            uri: uri,
-            method: 'POST',
-            options: requestOptions,
-            cancelToken: cancelToken,
-            onReceiveProgress: params?.onReceiveProgress,
-            onSendProgress: params?.onSendProgress,
+          final Response<dynamic> response = await client.runWithClockSkewRetry(
+            () {
+              final Map<String, dynamic> headers = client.createSignedHeaders(
+                method: 'POST',
+                bucketName: paramsWithQuery.bucketName,
+                fileKey: fileKey,
+                contentLength: 0,
+                baseHeaders:
+                    paramsWithQuery.options?.headers ?? <String, dynamic>{},
+                dateTime: paramsWithQuery.dateTime,
+                isV1Signature: paramsWithQuery.isV1Signature,
+                params: paramsWithQuery,
+              );
+              final Options requestOptions = (params?.options ?? Options())
+                  .copyWith(headers: headers, responseType: ResponseType.plain);
+              return client.requestHandler.sendRequest(
+                uri: uri,
+                method: 'POST',
+                options: requestOptions,
+                cancelToken: cancelToken,
+                onReceiveProgress: params?.onReceiveProgress,
+                onSendProgress: params?.onSendProgress,
+              );
+            },
+            explicitDateTime: paramsWithQuery.dateTime,
           );
 
           final InitiateMultipartUploadResult result =

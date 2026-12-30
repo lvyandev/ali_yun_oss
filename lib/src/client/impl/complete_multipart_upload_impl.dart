@@ -113,27 +113,27 @@ mixin CompleteMultipartUploadImpl on IOSSService {
           ...(params?.options?.headers ?? <String, dynamic>{}),
         };
 
-        final Map<String, dynamic> headers = client.createSignedHeaders(
-          method: 'POST',
-          fileKey: fileKey,
-          contentLength: xmlBodyBytes.length,
-          baseHeaders: baseHeaders,
-          params: paramsWithQuery,
-        );
-
-        final Options requestOptions = (params?.options ?? Options()).copyWith(
-          headers: headers,
-          responseType: ResponseType.plain,
-        );
-
         try {
-          final Response<dynamic> response =
-              await client.requestHandler.sendRequest(
-            uri: uri,
-            method: 'POST',
-            options: requestOptions,
-            data: xmlBodyBytes,
-            cancelToken: cancelToken,
+          final Response<dynamic> response = await client.runWithClockSkewRetry(
+            () {
+              final Map<String, dynamic> headers = client.createSignedHeaders(
+                method: 'POST',
+                fileKey: fileKey,
+                contentLength: xmlBodyBytes.length,
+                baseHeaders: baseHeaders,
+                params: paramsWithQuery,
+              );
+              final Options requestOptions = (params?.options ?? Options())
+                  .copyWith(headers: headers, responseType: ResponseType.plain);
+              return client.requestHandler.sendRequest(
+                uri: uri,
+                method: 'POST',
+                options: requestOptions,
+                data: xmlBodyBytes,
+                cancelToken: cancelToken,
+              );
+            },
+            explicitDateTime: paramsWithQuery.dateTime,
           );
 
           final CompleteMultipartUploadResult result =

@@ -117,34 +117,34 @@ mixin PutObjectImpl on IOSSService {
           queryParameters: updatedParams.queryParameters,
         );
 
-        final Stream<List<int>> stream = file.openRead();
-        final dynamic data = stream;
         final int contentLength = fileLength;
 
         final Map<String, dynamic> baseHeaders = <String, dynamic>{
           ...(updatedParams.options?.headers ?? <String, dynamic>{}),
         };
 
-        final Map<String, dynamic> headers = client.createSignedHeaders(
-          method: 'PUT',
-          fileKey: fileKey,
-          contentLength: contentLength,
-          baseHeaders: baseHeaders,
-          params: updatedParams,
-        );
-
-        final Options requestOptions = (params?.options ?? Options()).copyWith(
-          headers: headers,
-        );
-
-        return await client.requestHandler.sendRequest(
-          uri: uri,
-          method: 'PUT',
-          options: requestOptions,
-          data: data,
-          cancelToken: cancelToken,
-          onReceiveProgress: params?.onReceiveProgress,
-          onSendProgress: params?.onSendProgress,
+        return await client.runWithClockSkewRetry(
+          () {
+            final Map<String, dynamic> headers = client.createSignedHeaders(
+              method: 'PUT',
+              fileKey: fileKey,
+              contentLength: contentLength,
+              baseHeaders: baseHeaders,
+              params: updatedParams,
+            );
+            final Options requestOptions = (params?.options ?? Options())
+                .copyWith(headers: headers);
+            return client.requestHandler.sendRequest(
+              uri: uri,
+              method: 'PUT',
+              options: requestOptions,
+              data: file.openRead(),
+              cancelToken: cancelToken,
+              onReceiveProgress: params?.onReceiveProgress,
+              onSendProgress: params?.onSendProgress,
+            );
+          },
+          explicitDateTime: updatedParams.dateTime,
         );
       } catch (e, stackTrace) {
         if (e is OSSException ||
@@ -249,26 +249,28 @@ mixin PutObjectImpl on IOSSService {
           ...(updatedParams.options?.headers ?? <String, dynamic>{}),
         };
 
-        final Map<String, dynamic> headers = client.createSignedHeaders(
-          method: 'PUT',
-          fileKey: fileKey,
-          contentLength: contentLength,
-          baseHeaders: baseHeaders,
-          params: updatedParams,
-        );
-
-        final Options requestOptions = (params?.options ?? Options()).copyWith(
-          headers: headers,
-        );
-
-        return await client.requestHandler.sendRequest(
-          uri: uri,
-          method: 'PUT',
-          options: requestOptions,
-          data: bytes,
-          cancelToken: cancelToken,
-          onReceiveProgress: params?.onReceiveProgress,
-          onSendProgress: params?.onSendProgress,
+        return await client.runWithClockSkewRetry(
+          () {
+            final Map<String, dynamic> headers = client.createSignedHeaders(
+              method: 'PUT',
+              fileKey: fileKey,
+              contentLength: contentLength,
+              baseHeaders: baseHeaders,
+              params: updatedParams,
+            );
+            final Options requestOptions = (params?.options ?? Options())
+                .copyWith(headers: headers);
+            return client.requestHandler.sendRequest(
+              uri: uri,
+              method: 'PUT',
+              options: requestOptions,
+              data: bytes,
+              cancelToken: cancelToken,
+              onReceiveProgress: params?.onReceiveProgress,
+              onSendProgress: params?.onSendProgress,
+            );
+          },
+          explicitDateTime: updatedParams.dateTime,
         );
       } catch (e, stackTrace) {
         if (e is OSSException ||

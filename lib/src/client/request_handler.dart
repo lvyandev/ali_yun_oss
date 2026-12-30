@@ -1,8 +1,16 @@
-import 'dart:developer';
+import 'dart:developer' as dev;
 
+import 'package:dart_aliyun_oss/src/utils/oss_log_interceptor.dart';
 import 'package:dio/dio.dart';
 
 import 'request_manager.dart';
+
+/// 请求日志输出回调签名（默认回退到 `dart:developer` 的 `log`）。
+typedef OSSRequestLogger = void Function(
+  String message, {
+  Object? error,
+  StackTrace? stackTrace,
+});
 
 /// OSS请求处理器
 ///
@@ -25,9 +33,23 @@ class OSSRequestHandler {
   /// 参数：
   /// - [_dio] 用于执行 HTTP 请求的 Dio 实例,应已配置好适当的超时和拦截器
   /// - [_requestManager] 请求管理器实例,用于管理请求的取消令牌
-  OSSRequestHandler(this._dio, this._requestManager);
+  OSSRequestHandler(
+    this._dio,
+    this._requestManager, {
+    OSSRequestLogger? logger,
+  }) : _logger = logger ?? _defaultLogger;
+
   final Dio _dio;
   final OSSRequestManager _requestManager;
+  final OSSRequestLogger _logger;
+
+  static void _defaultLogger(
+    String message, {
+    Object? error,
+    StackTrace? stackTrace,
+  }) {
+    dev.log(message, error: error, stackTrace: stackTrace);
+  }
 
   /// 关闭底层 Dio 客户端。
   ///
@@ -77,7 +99,8 @@ class OSSRequestHandler {
         cancelToken ?? _requestManager.getToken(requestKey);
 
     // 记录请求开始
-    log('OSS 请求开始: $requestKey');
+    final String safeRequestKey = OSSLogInterceptor.sanitizeText(requestKey);
+    _logger('OSS 请求开始: $safeRequestKey');
     final Stopwatch stopwatch = Stopwatch()..start();
     bool completedNormally = false;
 
@@ -87,13 +110,16 @@ class OSSRequestHandler {
         final T result = await requestExecutor(effectiveToken);
         completedNormally = true;
         // 记录成功完成的请求
-        log('OSS 请求成功: $requestKey (耗时: ${stopwatch.elapsedMilliseconds}ms)');
+        _logger(
+          'OSS 请求成功: $safeRequestKey (耗时: ${stopwatch.elapsedMilliseconds}ms)',
+        );
         return result;
       } catch (e, s) {
-        // 记录详细的错误信息
-        log(
-          'OSS 请求错误: $requestKey (耗时: ${stopwatch.elapsedMilliseconds}ms)',
-          error: e,
+        // 统一脱敏异常文本后再输出日志，绝不将原始 DioException（含预签名参数/安全头）裸传给 dev.log
+        final String sanitizedError = _sanitizeErrorForLog(e);
+        _logger(
+          'OSS 请求错误: $safeRequestKey (耗时: ${stopwatch.elapsedMilliseconds}ms)',
+          error: sanitizedError,
           stackTrace: s,
         );
 
@@ -108,6 +134,22 @@ class OSSRequestHandler {
       }
       stopwatch.stop();
     }
+  }
+
+  /// 将任意异常格式化为脱敏字符串，防止预签名查询参数与安全头落入日志。
+  static String _sanitizeErrorForLog(Object error) {
+    if (error is DioException) {
+      final Uri safeUri = OSSLogInterceptor.sanitizeUri(
+        error.requestOptions.uri,
+      );
+      final String? statusPart = error.response?.statusCode != null
+          ? ', statusCode: ${error.response!.statusCode}'
+          : null;
+      final String detail = OSSLogInterceptor.sanitizeText(error.toString());
+      return 'DioException [${error.type.name}] '
+          '(${error.requestOptions.method} $safeUri${statusPart ?? ''}): $detail';
+    }
+    return OSSLogInterceptor.sanitizeText(error.toString());
   }
 
   /// 发送OSS请求

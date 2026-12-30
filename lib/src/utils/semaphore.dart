@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 
 /// 一个简单的信号量实现,用于限制同时执行的异步操作数量。
 ///
@@ -50,9 +51,9 @@ class Semaphore {
   /// 当前已获取但尚未释放的许可数量。
   int _currentCount = 0;
 
-  /// 等待获取许可的操作队列。
+  /// 等待获取许可的操作队列（使用 [Queue] 保证 O(1) 入队与出队）。
   /// 每个 Completer 代表一个等待的操作。
-  final List<Completer<void>> _waiters = <Completer<void>>[];
+  final Queue<Completer<void>> _waiters = Queue<Completer<void>>();
 
   /// 获取一个信号量许可。
   ///
@@ -71,7 +72,7 @@ class Semaphore {
     }
 
     final Completer<void> completer = Completer<void>();
-    _waiters.add(completer);
+    _waiters.addLast(completer);
     return completer.future;
   }
 
@@ -86,9 +87,9 @@ class Semaphore {
   /// 以避免死锁或资源泄漏。
   void release() {
     if (_waiters.isNotEmpty) {
-      final Completer<void> completer = _waiters.removeAt(0);
+      final Completer<void> completer = _waiters.removeFirst();
       completer.complete();
-    } else {
+    } else if (_currentCount > 0) {
       _currentCount--;
     }
   }

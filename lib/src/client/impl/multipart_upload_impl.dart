@@ -191,6 +191,10 @@ mixin MultipartUploadImpl on IOSSService {
           (params ?? const OSSRequestParams()).copyWith(
         cancelToken: effectiveToken,
       );
+      final _CredentialsRefreshCoordinator? refreshCoordinator =
+          onCredentialsExpired != null
+              ? _CredentialsRefreshCoordinator(onCredentialsExpired)
+              : null;
       String? uploadId;
 
       try {
@@ -247,16 +251,13 @@ mixin MultipartUploadImpl on IOSSService {
           ossObjectKey: ossObjectKey,
           params: effectiveParams,
           effectiveToken: effectiveToken,
+          refreshCoordinator: refreshCoordinator,
           errorMessage: '初始化分片上传失败, uploadId 为 null 或为空。',
         );
 
         final LinkedCancelToken linkedCancelToken =
             CancelTokenLink.createChild(effectiveToken);
         final CancelToken partCancelToken = linkedCancelToken.token;
-        final _CredentialsRefreshCoordinator? refreshCoordinator =
-            onCredentialsExpired != null
-                ? _CredentialsRefreshCoordinator(onCredentialsExpired)
-                : null;
         final Semaphore semaphore = Semaphore(effectiveMaxConcurrency);
         final List<Future<void>> partTasks = <Future<void>>[];
         final List<PartInfo?> uploadedPartsInfo =
@@ -329,65 +330,153 @@ mixin MultipartUploadImpl on IOSSService {
           partTasks.add(partTask);
         }
 
-        try {
-          final BytesBuilder builder = BytesBuilder();
-          int totalRead = 0;
-          int nextPartNumber = 0;
+        // 使用可即时中断的 StreamSubscription + CancelTokenLink 消费上游数据流，
+        // 避免慢流或卡死流在 cancelToken.cancel() 后因 await for 挂起。
+        final Completer<void> streamReadCompleter = Completer<void>();
+        StreamSubscription<List<int>>? subscription;
+        CancelTokenLink? streamCancelLink;
+        final BytesBuilder builder = BytesBuilder();
+        int totalRead = 0;
+        int nextPartNumber = 0;
 
-          await for (final List<int> chunk in stream) {
-            if (hasErrorOccurred ||
-                partCancelToken.isCancelled ||
-                effectiveToken.isCancelled) {
-              break;
-            }
-            int chunkOffset = 0;
-            while (chunkOffset < chunk.length) {
-              if (hasErrorOccurred ||
-                  partCancelToken.isCancelled ||
-                  effectiveToken.isCancelled) {
-                break;
-              }
-              final int remainingChunk = chunk.length - chunkOffset;
-              if (totalRead + remainingChunk > contentLength) {
-                throw OSSException(
-                  type: OSSErrorType.invalidArgument,
-                  message:
-                      '数据流实际长度超过声明的 contentLength ($contentLength 字节)',
-                );
-              }
-              final int take = math.min(
-                partSize - builder.length,
-                remainingChunk,
-              );
-              if (chunkOffset == 0 && take == chunk.length) {
-                builder.add(chunk);
-              } else {
-                builder.add(chunk.sublist(chunkOffset, chunkOffset + take));
-              }
-              chunkOffset += take;
-              totalRead += take;
-
-              if (builder.length == partSize) {
-                final Uint8List partBytes = builder.takeBytes();
-                await launchPart(++nextPartNumber, partBytes);
-              }
-            }
+        void triggerCancelSubscription() {
+          final StreamSubscription<List<int>>? activeSub = subscription;
+          subscription = null;
+          if (activeSub != null) {
+            unawaited(activeSub.cancel().catchError((Object _) {}));
           }
+        }
 
+        void completeStreamReadNormally() {
+          if (!streamReadCompleter.isCompleted) {
+            streamReadCompleter.complete();
+          }
+        }
+
+        void completeStreamReadWithError(Object error, StackTrace stackTrace) {
+          if (!streamReadCompleter.isCompleted) {
+            streamReadCompleter.completeError(error, stackTrace);
+          }
+        }
+
+        try {
           if (!hasErrorOccurred &&
               !partCancelToken.isCancelled &&
               !effectiveToken.isCancelled) {
-            if (builder.length > 0) {
-              final Uint8List partBytes = builder.takeBytes();
-              await launchPart(++nextPartNumber, partBytes);
-            }
-            if (totalRead != contentLength) {
-              throw OSSException(
-                type: OSSErrorType.invalidArgument,
-                message:
-                    '数据流实际长度 ($totalRead 字节) 与声明的 contentLength ($contentLength 字节) 不一致',
-              );
-            }
+            subscription = stream.listen(
+              (List<int> chunk) {
+                if (streamReadCompleter.isCompleted ||
+                    hasErrorOccurred ||
+                    partCancelToken.isCancelled ||
+                    effectiveToken.isCancelled) {
+                  triggerCancelSubscription();
+                  completeStreamReadNormally();
+                  return;
+                }
+
+                final StreamSubscription<List<int>>? currentSub = subscription;
+                currentSub?.pause();
+
+                () async {
+                  try {
+                    int chunkOffset = 0;
+                    while (chunkOffset < chunk.length) {
+                      if (hasErrorOccurred ||
+                          partCancelToken.isCancelled ||
+                          effectiveToken.isCancelled) {
+                        triggerCancelSubscription();
+                        completeStreamReadNormally();
+                        return;
+                      }
+                      final int remainingChunk = chunk.length - chunkOffset;
+                      if (totalRead + remainingChunk > contentLength) {
+                        throw OSSException(
+                          type: OSSErrorType.invalidArgument,
+                          message:
+                              '数据流实际长度超过声明的 contentLength ($contentLength 字节)',
+                        );
+                      }
+                      final int take = math.min(
+                        partSize - builder.length,
+                        remainingChunk,
+                      );
+                      if (chunkOffset == 0 && take == chunk.length) {
+                        builder.add(chunk);
+                      } else {
+                        builder.add(
+                          chunk.sublist(chunkOffset, chunkOffset + take),
+                        );
+                      }
+                      chunkOffset += take;
+                      totalRead += take;
+
+                      if (builder.length == partSize) {
+                        final Uint8List partBytes = builder.takeBytes();
+                        await launchPart(++nextPartNumber, partBytes);
+                        if (hasErrorOccurred ||
+                            partCancelToken.isCancelled ||
+                            effectiveToken.isCancelled) {
+                          triggerCancelSubscription();
+                          completeStreamReadNormally();
+                          return;
+                        }
+                      }
+                    }
+
+                    if (identical(subscription, currentSub) &&
+                        !streamReadCompleter.isCompleted) {
+                      currentSub?.resume();
+                    }
+                  } catch (error, stackTrace) {
+                    triggerCancelSubscription();
+                    completeStreamReadWithError(error, stackTrace);
+                  }
+                }();
+              },
+              onError: (Object error, StackTrace stackTrace) {
+                triggerCancelSubscription();
+                completeStreamReadWithError(error, stackTrace);
+              },
+              onDone: () {
+                subscription = null;
+                if (streamReadCompleter.isCompleted ||
+                    hasErrorOccurred ||
+                    partCancelToken.isCancelled ||
+                    effectiveToken.isCancelled) {
+                  completeStreamReadNormally();
+                  return;
+                }
+                () async {
+                  try {
+                    if (builder.length > 0) {
+                      final Uint8List partBytes = builder.takeBytes();
+                      await launchPart(++nextPartNumber, partBytes);
+                    }
+                    if (!hasErrorOccurred &&
+                        !partCancelToken.isCancelled &&
+                        !effectiveToken.isCancelled &&
+                        totalRead != contentLength) {
+                      throw OSSException(
+                        type: OSSErrorType.invalidArgument,
+                        message:
+                            '数据流实际长度 ($totalRead 字节) 与声明的 contentLength ($contentLength 字节) 不一致',
+                      );
+                    }
+                    completeStreamReadNormally();
+                  } catch (error, stackTrace) {
+                    completeStreamReadWithError(error, stackTrace);
+                  }
+                }();
+              },
+              cancelOnError: true,
+            );
+
+            streamCancelLink = CancelTokenLink.listen(partCancelToken, (_) {
+              triggerCancelSubscription();
+              completeStreamReadNormally();
+            });
+
+            await streamReadCompleter.future;
           }
         } catch (error) {
           if (!partCancelToken.isCancelled) {
@@ -395,6 +484,8 @@ mixin MultipartUploadImpl on IOSSService {
           }
           rethrow;
         } finally {
+          streamCancelLink?.dispose();
+          triggerCancelSubscription();
           await Future.wait(partTasks);
           linkedCancelToken.dispose();
         }
@@ -423,11 +514,16 @@ mixin MultipartUploadImpl on IOSSService {
           );
         }
 
-        return await client.completeMultipartUpload(
-          ossObjectKey,
-          uploadId,
-          validParts,
-          params: effectiveParams,
+        final String finalizedUploadId = uploadId;
+        return await _runWithStsRefresh(
+          refreshCoordinator: refreshCoordinator,
+          cancelToken: effectiveToken,
+          action: () => client.completeMultipartUpload(
+            ossObjectKey,
+            finalizedUploadId,
+            validParts,
+            params: effectiveParams,
+          ),
         );
       } catch (e, stackTrace) {
         await _abortUploadSafely(
@@ -435,6 +531,7 @@ mixin MultipartUploadImpl on IOSSService {
           ossObjectKey: ossObjectKey,
           uploadId: uploadId,
           params: effectiveParams,
+          refreshCoordinator: refreshCoordinator,
           logPrefix: '流式分片上传出错,尝试中止分片上传',
         );
         _rethrowNormalizedError(e, stackTrace, '分片上传失败');
@@ -470,6 +567,10 @@ mixin MultipartUploadImpl on IOSSService {
           (params ?? const OSSRequestParams()).copyWith(
         cancelToken: effectiveToken,
       );
+      final _CredentialsRefreshCoordinator? refreshCoordinator =
+          onCredentialsExpired != null
+              ? _CredentialsRefreshCoordinator(onCredentialsExpired)
+              : null;
       String? uploadId = checkpoint?.uploadId;
       OSSMultipartUploadCheckpoint? currentCheckpoint = checkpoint;
       final bool hasExistingCheckpoint =
@@ -508,6 +609,7 @@ mixin MultipartUploadImpl on IOSSService {
             ossObjectKey: ossObjectKey,
             params: effectiveParams,
             effectiveToken: effectiveToken,
+            refreshCoordinator: refreshCoordinator,
             errorMessage: '初始化断点续传失败, uploadId 为 null 或为空。',
           );
           currentCheckpoint = await OSSMultipartUploadCheckpoint.fromFileAsync(
@@ -533,6 +635,7 @@ mixin MultipartUploadImpl on IOSSService {
             ossObjectKey: ossObjectKey,
             uploadId: uploadId,
             params: effectiveParams,
+            refreshCoordinator: refreshCoordinator,
           );
           for (final PartInfo part in remoteParts) {
             if (part.partNumber >= 1 && part.partNumber <= numberOfParts) {
@@ -588,13 +691,7 @@ mixin MultipartUploadImpl on IOSSService {
         final LinkedCancelToken linkedCancelToken =
             CancelTokenLink.createChild(effectiveToken);
         final CancelToken partCancelToken = linkedCancelToken.token;
-        final _CredentialsRefreshCoordinator? refreshCoordinator =
-            onCredentialsExpired != null
-                ? _CredentialsRefreshCoordinator(onCredentialsExpired)
-                : null;
         final Lock checkpointLock = Lock();
-        final Semaphore semaphore = Semaphore(maxConcurrency);
-        final List<Future<void>> partTasks = <Future<void>>[];
 
         void recordPartFailure(Object error, StackTrace stackTrace) {
           if (effectiveToken.isCancelled) {
@@ -613,69 +710,84 @@ mixin MultipartUploadImpl on IOSSService {
           }
         }
 
-        try {
-          for (int partIndex = 0; partIndex < numberOfParts; partIndex++) {
-            final int partNumber = partIndex + 1;
-            if (uploadedPartsByNumber.containsKey(partNumber)) {
-              continue;
+        // 固定 maxConcurrency 个 Worker 协程按需拉取待传分片，避免一次性预建万级 Future/闭包。
+        int nextPartIndex = 0;
+        int? takeNextPendingPartIndex() {
+          while (nextPartIndex < numberOfParts) {
+            final int candidate = nextPartIndex++;
+            final int partNumber = candidate + 1;
+            if (!uploadedPartsByNumber.containsKey(partNumber)) {
+              return candidate;
+            }
+          }
+          return null;
+        }
+
+        final int remainingParts = numberOfParts - uploadedPartsByNumber.length;
+        final int workerCount = math.min(maxConcurrency, remainingParts);
+
+        Future<void> runWorker() async {
+          while (true) {
+            if (hasErrorOccurred ||
+                partCancelToken.isCancelled ||
+                effectiveToken.isCancelled) {
+              return;
+            }
+            final int? partIndex = takeNextPendingPartIndex();
+            if (partIndex == null) {
+              return;
             }
 
+            final int partNumber = partIndex + 1;
             final int offset = partIndex * effectivePartSize;
             final int readLength = math.min(
               effectivePartSize,
               totalFileSize - offset,
             );
 
-            final Future<void> partTask = semaphore.acquire().then((_) async {
-              if (hasErrorOccurred ||
-                  partCancelToken.isCancelled ||
-                  effectiveToken.isCancelled) {
-                semaphore.release();
-                return;
-              }
-
-              try {
-                await _uploadPartWithRetry(
-                  client: client,
-                  streamFactory: () => _filePartStream(
-                    file,
-                    offset,
-                    readLength,
-                    partCancelToken,
-                  ),
-                  length: readLength,
-                  ossObjectKey: ossObjectKey,
-                  partNumber: partNumber,
-                  uploadId: uploadId!,
-                  params: effectiveParams,
-                  effectiveToken: partCancelToken,
-                  partRetryCount: partRetryCount,
-                  retryBaseDelay: retryBaseDelay,
-                  refreshCoordinator: refreshCoordinator,
-                  onPartProgress: onPartProgress,
-                  onPartBytesChanged: updatePartSentBytes,
-                  onSuccess: (PartInfo partInfo) async {
-                    await checkpointLock.synchronized(() async {
-                      uploadedPartsByNumber[partNumber] = partInfo;
-                      currentCheckpoint = currentCheckpoint!.copyWith(
-                        uploadedParts: _sortParts(uploadedPartsByNumber.values),
-                      );
-                      await _notifyCheckpoint(onCheckpoint, currentCheckpoint!);
-                    });
-                  },
-                  onError: recordPartFailure,
-                );
-              } catch (error, stackTrace) {
-                recordPartFailure(error, stackTrace);
-              } finally {
-                semaphore.release();
-              }
-            });
-
-            partTasks.add(partTask);
+            try {
+              await _uploadPartWithRetry(
+                client: client,
+                streamFactory: () => _filePartStream(
+                  file,
+                  offset,
+                  readLength,
+                  partCancelToken,
+                ),
+                length: readLength,
+                ossObjectKey: ossObjectKey,
+                partNumber: partNumber,
+                uploadId: uploadId!,
+                params: effectiveParams,
+                effectiveToken: partCancelToken,
+                partRetryCount: partRetryCount,
+                retryBaseDelay: retryBaseDelay,
+                refreshCoordinator: refreshCoordinator,
+                onPartProgress: onPartProgress,
+                onPartBytesChanged: updatePartSentBytes,
+                onSuccess: (PartInfo partInfo) async {
+                  await checkpointLock.synchronized(() async {
+                    uploadedPartsByNumber[partNumber] = partInfo;
+                    currentCheckpoint = currentCheckpoint!.copyWith(
+                      uploadedParts: _sortParts(uploadedPartsByNumber.values),
+                    );
+                    await _notifyCheckpoint(onCheckpoint, currentCheckpoint!);
+                  });
+                },
+                onError: recordPartFailure,
+              );
+            } catch (error, stackTrace) {
+              recordPartFailure(error, stackTrace);
+            }
           }
+        }
 
-          await Future.wait(partTasks);
+        try {
+          if (workerCount > 0) {
+            await Future.wait(
+              List<Future<void>>.generate(workerCount, (_) => runWorker()),
+            );
+          }
         } finally {
           linkedCancelToken.dispose();
         }
@@ -706,11 +818,16 @@ mixin MultipartUploadImpl on IOSSService {
           );
         }
 
-        return await client.completeMultipartUpload(
-          ossObjectKey,
-          uploadId,
-          completedParts,
-          params: effectiveParams,
+        final String finalizedUploadId = uploadId;
+        return await _runWithStsRefresh(
+          refreshCoordinator: refreshCoordinator,
+          cancelToken: effectiveToken,
+          action: () => client.completeMultipartUpload(
+            ossObjectKey,
+            finalizedUploadId,
+            completedParts,
+            params: effectiveParams,
+          ),
         );
       } catch (error, stackTrace) {
         if (abortOnError) {
@@ -719,6 +836,7 @@ mixin MultipartUploadImpl on IOSSService {
             ossObjectKey: ossObjectKey,
             uploadId: uploadId,
             params: effectiveParams,
+            refreshCoordinator: refreshCoordinator,
             logPrefix: '断点续传失败后清理 uploadId',
           );
         }
@@ -749,6 +867,10 @@ mixin MultipartUploadImpl on IOSSService {
         (params ?? const OSSRequestParams()).copyWith(
       cancelToken: effectiveToken,
     );
+    final _CredentialsRefreshCoordinator? refreshCoordinator =
+        onCredentialsExpired != null
+            ? _CredentialsRefreshCoordinator(onCredentialsExpired)
+            : null;
     String? uploadId;
     bool hasErrorOccurred = false;
     Object? firstError;
@@ -788,18 +910,13 @@ mixin MultipartUploadImpl on IOSSService {
         ossObjectKey: ossObjectKey,
         params: effectiveParams,
         effectiveToken: effectiveToken,
+        refreshCoordinator: refreshCoordinator,
         errorMessage: '初始化分片上传失败, uploadId 为 null 或为空。',
       );
 
       final LinkedCancelToken linkedCancelToken =
           CancelTokenLink.createChild(effectiveToken);
       final CancelToken partCancelToken = linkedCancelToken.token;
-      final _CredentialsRefreshCoordinator? refreshCoordinator =
-          onCredentialsExpired != null
-              ? _CredentialsRefreshCoordinator(onCredentialsExpired)
-              : null;
-      final Semaphore semaphore = Semaphore(effectiveMaxConcurrency);
-      final List<Future<void>> partTasks = <Future<void>>[];
 
       void recordPartFailure(Object error, StackTrace stackTrace) {
         if (effectiveToken.isCancelled) {
@@ -818,66 +935,72 @@ mixin MultipartUploadImpl on IOSSService {
         }
       }
 
-      try {
-        for (int i = 0; i < numParts; i++) {
-          final int partNumber = i + 1;
-          final int offset = i * partSize;
+      // 固定 maxConcurrency 个 Worker 协程按需拉取下一个分片索引，避免一次性预建万级 Future/流闭包。
+      int nextPartIndex = 0;
+      final int workerCount = math.min(effectiveMaxConcurrency, numParts);
+
+      Future<void> runWorker() async {
+        while (true) {
+          if (hasErrorOccurred ||
+              partCancelToken.isCancelled ||
+              effectiveToken.isCancelled) {
+            return;
+          }
+          final int partIndex = nextPartIndex;
+          if (partIndex >= numParts) {
+            return;
+          }
+          nextPartIndex++;
+
+          final int partNumber = partIndex + 1;
+          final int offset = partIndex * partSize;
           final int readLength = math.min(partSize, totalSize - offset);
           if (readLength <= 0) {
-            break;
+            return;
           }
 
           final Stream<List<int>> Function() streamFactory =
               streamFactoryForPart(offset, readLength, partCancelToken);
 
-          final Future<void> partTask = semaphore.acquire().then((_) async {
-            if (hasErrorOccurred ||
-                partCancelToken.isCancelled ||
-                effectiveToken.isCancelled) {
-              semaphore.release();
-              return;
-            }
-
-            try {
-              await _uploadPartWithRetry(
-                client: client,
-                streamFactory: streamFactory,
-                length: readLength,
-                ossObjectKey: ossObjectKey,
-                partNumber: partNumber,
-                uploadId: uploadId!,
-                params: effectiveParams,
-                effectiveToken: partCancelToken,
-                partRetryCount: partRetryCount,
-                retryBaseDelay: retryBaseDelay,
-                refreshCoordinator: refreshCoordinator,
-                onPartProgress: onPartProgress,
-                onPartBytesChanged: updatePartSentBytes,
-                onSuccess: (PartInfo partInfo) {
-                  uploadedPartsInfo[i] = partInfo;
-                },
-                onError: (Object e, StackTrace s) {
-                  log(
-                    '上传分片 $partNumber 时出错',
-                    error: e,
-                    stackTrace: s,
-                    level: 1000,
-                  );
-                  recordPartFailure(e, s);
-                },
-              );
-            } catch (e, s) {
-              log('处理分片 $partNumber 时出错', error: e, stackTrace: s, level: 1000);
-              recordPartFailure(e, s);
-            } finally {
-              semaphore.release();
-            }
-          });
-
-          partTasks.add(partTask);
+          try {
+            await _uploadPartWithRetry(
+              client: client,
+              streamFactory: streamFactory,
+              length: readLength,
+              ossObjectKey: ossObjectKey,
+              partNumber: partNumber,
+              uploadId: uploadId!,
+              params: effectiveParams,
+              effectiveToken: partCancelToken,
+              partRetryCount: partRetryCount,
+              retryBaseDelay: retryBaseDelay,
+              refreshCoordinator: refreshCoordinator,
+              onPartProgress: onPartProgress,
+              onPartBytesChanged: updatePartSentBytes,
+              onSuccess: (PartInfo partInfo) {
+                uploadedPartsInfo[partIndex] = partInfo;
+              },
+              onError: (Object e, StackTrace s) {
+                log(
+                  '上传分片 $partNumber 时出错',
+                  error: e,
+                  stackTrace: s,
+                  level: 1000,
+                );
+                recordPartFailure(e, s);
+              },
+            );
+          } catch (e, s) {
+            log('处理分片 $partNumber 时出错', error: e, stackTrace: s, level: 1000);
+            recordPartFailure(e, s);
+          }
         }
+      }
 
-        await Future.wait(partTasks);
+      try {
+        await Future.wait(
+          List<Future<void>>.generate(workerCount, (_) => runWorker()),
+        );
       } finally {
         linkedCancelToken.dispose();
       }
@@ -906,11 +1029,16 @@ mixin MultipartUploadImpl on IOSSService {
         );
       }
 
-      return await client.completeMultipartUpload(
-        ossObjectKey,
-        uploadId,
-        validParts,
-        params: effectiveParams,
+      final String finalizedUploadId = uploadId;
+      return await _runWithStsRefresh(
+        refreshCoordinator: refreshCoordinator,
+        cancelToken: effectiveToken,
+        action: () => client.completeMultipartUpload(
+          ossObjectKey,
+          finalizedUploadId,
+          validParts,
+          params: effectiveParams,
+        ),
       );
     } catch (e, stackTrace) {
       await _abortUploadSafely(
@@ -918,6 +1046,7 @@ mixin MultipartUploadImpl on IOSSService {
         ossObjectKey: ossObjectKey,
         uploadId: uploadId,
         params: effectiveParams,
+        refreshCoordinator: refreshCoordinator,
         logPrefix: '上传过程中出错,尝试中止分片上传',
       );
       _rethrowNormalizedError(e, stackTrace, '分片上传失败');
@@ -979,10 +1108,15 @@ mixin MultipartUploadImpl on IOSSService {
     required String ossObjectKey,
     required OSSRequestParams params,
     required CancelToken effectiveToken,
+    required _CredentialsRefreshCoordinator? refreshCoordinator,
     required String errorMessage,
   }) async {
     final Response<InitiateMultipartUploadResult> initResponse =
-        await client.initiateMultipartUpload(ossObjectKey, params: params);
+        await _runWithStsRefresh(
+      refreshCoordinator: refreshCoordinator,
+      cancelToken: effectiveToken,
+      action: () => client.initiateMultipartUpload(ossObjectKey, params: params),
+    );
     final String? uploadId = initResponse.data?.uploadId;
     if (uploadId == null || uploadId.isEmpty) {
       throw OSSException(
@@ -1083,16 +1217,22 @@ mixin MultipartUploadImpl on IOSSService {
     required String ossObjectKey,
     required String uploadId,
     required OSSRequestParams params,
+    required _CredentialsRefreshCoordinator? refreshCoordinator,
   }) async {
     final List<PartInfo> parts = <PartInfo>[];
     int? partNumberMarker;
     do {
-      final Response<ListPartsResult> response = await client.listParts(
-        ossObjectKey,
-        uploadId,
-        maxParts: 1000,
-        partNumberMarker: partNumberMarker,
-        params: params,
+      final int? currentMarker = partNumberMarker;
+      final Response<ListPartsResult> response = await _runWithStsRefresh(
+        refreshCoordinator: refreshCoordinator,
+        cancelToken: params.cancelToken,
+        action: () => client.listParts(
+          ossObjectKey,
+          uploadId,
+          maxParts: 1000,
+          partNumberMarker: currentMarker,
+          params: params,
+        ),
       );
       final ListPartsResult? result = response.data;
       if (result == null) {
@@ -1128,6 +1268,7 @@ mixin MultipartUploadImpl on IOSSService {
     required String ossObjectKey,
     required String? uploadId,
     required OSSRequestParams params,
+    required _CredentialsRefreshCoordinator? refreshCoordinator,
     required String logPrefix,
   }) async {
     if (uploadId == null || uploadId.isEmpty) {
@@ -1135,11 +1276,15 @@ mixin MultipartUploadImpl on IOSSService {
     }
     try {
       log('$logPrefix: $uploadId');
-      await client.abortMultipartUpload(
-        ossObjectKey,
-        uploadId,
-        // 使用全新的未取消 CancelToken，避免原取消态导致中止清理立即失败。
-        params: params.copyWith(cancelToken: CancelToken()),
+      await _runWithStsRefresh<Response<dynamic>>(
+        refreshCoordinator: refreshCoordinator,
+        // 中止清理必须独立于已取消的上传令牌，避免原取消态阻止 STS 续签与清理。
+        action: () => client.abortMultipartUpload(
+          ossObjectKey,
+          uploadId,
+          // 使用全新的未取消 CancelToken，避免原取消态导致中止清理立即失败。
+          params: params.copyWith(cancelToken: CancelToken()),
+        ),
       );
       log('成功中止分片上传: $uploadId');
     } catch (abortError) {
@@ -1200,9 +1345,76 @@ mixin MultipartUploadImpl on IOSSService {
         (error is DioException && CancelToken.isCancel(error));
   }
 
+  static const Set<String> _stsExpiredErrorCodes = <String>{
+    'SecurityTokenExpired',
+    'InvalidAccessKeyId',
+    'SignatureDoesNotMatch',
+  };
+
   bool _isSecurityTokenExpired(Object error) {
-    return error is OSSException &&
-        error.ossErrorCode == 'SecurityTokenExpired';
+    OSSException? ossError;
+    if (error is OSSException) {
+      ossError = error;
+    } else if (error is DioException) {
+      ossError = OSSException.fromDioException(error);
+    }
+    if (ossError == null) {
+      return false;
+    }
+    final int? statusCode = ossError.statusCode;
+    if (statusCode != null && statusCode != 403) {
+      return false;
+    }
+    final String? code = ossError.ossErrorCode;
+    if (code != null && _stsExpiredErrorCodes.contains(code)) {
+      return true;
+    }
+    if (statusCode == 403) {
+      final String combined =
+          '${ossError.message} ${ossError.response?.data ?? ''}';
+      for (final String keyword in _stsExpiredErrorCodes) {
+        if (combined.contains(keyword)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /// 通用单飞 STS 过期刷新与单次重试包装器。
+  ///
+  /// 供 `initiateMultipartUpload`、`listParts`、`_uploadPartWithRetry`、
+  /// `completeMultipartUpload` 与 `_abortUploadSafely` 统一复用，
+  /// 确保大文件分片上传全生命周期内任一阶段遭遇 STS 过期均可无缝续签。
+  Future<T> _runWithStsRefresh<T>({
+    required Future<T> Function() action,
+    required _CredentialsRefreshCoordinator? refreshCoordinator,
+    CancelToken? cancelToken,
+    void Function()? onBeforeRetry,
+  }) async {
+    bool stsRefreshed = false;
+    while (true) {
+      final int observedGeneration = refreshCoordinator?.generation ?? 0;
+      try {
+        return await action();
+      } catch (error) {
+        if (cancelToken?.isCancelled == true || _isCancellationError(error)) {
+          rethrow;
+        }
+        if (refreshCoordinator != null &&
+            !stsRefreshed &&
+            _isSecurityTokenExpired(error)) {
+          stsRefreshed = true;
+          onBeforeRetry?.call();
+          await refreshCoordinator.refreshIfNeeded(observedGeneration);
+          if (cancelToken?.isCancelled == true) {
+            rethrow;
+          }
+          continue;
+        }
+        rethrow;
+      }
+    }
   }
 
   bool _shouldRetryPartError(Object error, CancelToken effectiveToken) {
@@ -1316,7 +1528,7 @@ mixin MultipartUploadImpl on IOSSService {
     }
   }
 
-  /// 上传单个分片，支持指数退避重试、实时字节进度汇总与可选的 STS 凭据刷新。
+  /// 上传单个分片，支持指数退避重试、实时字节进度汇总、时钟偏移自愈与可选的 STS 凭据刷新。
   Future<void> _uploadPartWithRetry({
     required OSSClient client,
     required Stream<List<int>> Function() streamFactory,
@@ -1335,13 +1547,12 @@ mixin MultipartUploadImpl on IOSSService {
     required void Function(Object error, StackTrace stackTrace) onError,
   }) async {
     int attempt = 0;
-    bool stsRefreshed = false;
+    bool clockSkewRetried = false;
 
     while (true) {
       if (effectiveToken.isCancelled) {
         return;
       }
-      final int observedGeneration = refreshCoordinator?.generation ?? 0;
 
       try {
         final OSSRequestParams uploadParams =
@@ -1356,13 +1567,18 @@ mixin MultipartUploadImpl on IOSSService {
           },
         );
 
-        final Response<dynamic> uploadResponse = await client.uploadPartStream(
-          ossObjectKey,
-          streamFactory(),
-          length,
-          partNumber,
-          uploadId,
-          params: uploadParams,
+        final Response<dynamic> uploadResponse = await _runWithStsRefresh(
+          refreshCoordinator: refreshCoordinator,
+          cancelToken: effectiveToken,
+          onBeforeRetry: () => onPartBytesChanged(partNumber, 0),
+          action: () => client.uploadPartStream(
+            ossObjectKey,
+            streamFactory(),
+            length,
+            partNumber,
+            uploadId,
+            params: uploadParams,
+          ),
         );
 
         final String? eTag = uploadResponse.headers.value('ETag');
@@ -1395,15 +1611,11 @@ mixin MultipartUploadImpl on IOSSService {
           rethrow;
         }
 
-        if (refreshCoordinator != null &&
-            !stsRefreshed &&
-            _isSecurityTokenExpired(e)) {
-          stsRefreshed = true;
+        if (!clockSkewRetried &&
+            params?.dateTime == null &&
+            client.tryAdjustClockOffsetFromError(e)) {
+          clockSkewRetried = true;
           onPartBytesChanged(partNumber, 0);
-          await refreshCoordinator.refreshIfNeeded(observedGeneration);
-          if (effectiveToken.isCancelled) {
-            return;
-          }
           continue;
         }
 

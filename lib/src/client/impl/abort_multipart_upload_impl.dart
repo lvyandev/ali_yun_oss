@@ -80,28 +80,31 @@ mixin AbortMultipartUploadImpl on IOSSService {
           ...(paramsWithQuery.options?.headers ?? <String, dynamic>{}),
         };
 
-        final Map<String, dynamic> headers = client.createSignedHeaders(
-          method: 'DELETE',
-          fileKey: fileKey,
-          contentLength: 0,
-          baseHeaders: baseHeaders,
-          params: paramsWithQuery,
-        );
-
-        final Options requestOptions = (params?.options ?? Options()).copyWith(
-          headers: headers,
-          // 添加超时设置
-          sendTimeout: const Duration(seconds: 30),
-          receiveTimeout: const Duration(seconds: 30),
-        );
-
         try {
-          final Response<dynamic> response =
-              await client.requestHandler.sendRequest(
-            uri: uri,
-            method: 'DELETE',
-            options: requestOptions,
-            cancelToken: cancelToken,
+          final Response<dynamic> response = await client.runWithClockSkewRetry(
+            () {
+              final Map<String, dynamic> headers = client.createSignedHeaders(
+                method: 'DELETE',
+                fileKey: fileKey,
+                contentLength: 0,
+                baseHeaders: baseHeaders,
+                params: paramsWithQuery,
+              );
+              final Options requestOptions = (params?.options ?? Options())
+                  .copyWith(
+                headers: headers,
+                // 添加超时设置
+                sendTimeout: const Duration(seconds: 30),
+                receiveTimeout: const Duration(seconds: 30),
+              );
+              return client.requestHandler.sendRequest(
+                uri: uri,
+                method: 'DELETE',
+                options: requestOptions,
+                cancelToken: cancelToken,
+              );
+            },
+            explicitDateTime: paramsWithQuery.dateTime,
           );
 
           return response;
